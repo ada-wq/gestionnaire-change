@@ -1068,7 +1068,8 @@ th { color:var(--brand-text); }
 .adam-acc-name { font-size:.88rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .adam-acc-main small { font-size:.74rem; color:var(--text3); }
 .adam-err { display:flex; align-items:center; gap:4px; color:var(--red) !important; }
-.adam-err .ic { width:12px; height:12px; }
+.adam-err .ic { width:12px; height:12px; flex-shrink:0; }
+.adam-err.soft { color:var(--amber) !important; }
 .adam-acc-amt { font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .adam-bank-foot { display:flex; justify-content:flex-end; gap:6px; padding:10px 12px; background:var(--surface2); }
 .adam-bank-foot a { text-decoration:none; }

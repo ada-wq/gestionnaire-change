@@ -2785,6 +2785,16 @@ function adamChartLine(el, pts) {
   svg.addEventListener('pointerleave', hide);
 }
 
+// Erreur Enable Banking traduite pour Adam (le message technique reste en info-bulle)
+function adamErrText(err, hasAmount) {
+  const keep = hasAmount ? ' Le solde affiché est celui de la dernière lecture réussie.' : '';
+  if (/Error interacting with ASPSP|\b(429|5\d\d)\b/.test(err))
+    return 'La banque n\'a pas répondu à la dernière lecture (souvent passager, ou limite de lectures automatiques atteinte pour aujourd\'hui).' + keep;
+  if (/\b(401|403)\b|expired|consent|session/i.test(err))
+    return 'Accès refusé par la banque : utilisez « Renouveler l\'accès ».' + keep;
+  return err + keep;
+}
+
 // ── Affichage complet ──
 function adamPaint() {
   const d = adamData;
@@ -2807,7 +2817,7 @@ function adamPaint() {
         <div class="adam-acc-main">
           <span class="adam-acc-name">${esc(a.name || 'Compte')}</span>
           <small>${esc(a.iban || a.currency)}${a.type ? ' · ' + (ADAM_TYPES[a.type] || a.type) : ''}${a.at ? ' · ' + adamAgo(a.at) : ''}</small>
-          ${a.error ? `<small class="adam-err">${svgIc('alert')}${esc(a.error)}</small>` : ''}
+          ${a.error ? `<small class="adam-err${has ? ' soft' : ''}" title="${esc(a.error)}">${svgIc('alert')}${esc(adamErrText(a.error, has))}</small>` : ''}
         </div>
         <span class="adam-acc-amt adam-money ${has && a.amount < 0 ? 'val-neg' : ''}">${has ? adamMoney(a.amount, a.currency) : '—'}</span>
       </div>`;
