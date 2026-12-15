@@ -496,7 +496,7 @@
         <div class="adam-lock" id="adamLock">
           <div class="pin-ic"><svg class="ic"><use href="#i-lock"/></svg></div>
           <h2>Espace Adam</h2>
-          <p class="modal-text">Espace privé : soldes de mes banques.</p>
+          <p class="modal-text">Espace privé : soldes, opérations et finances de mes banques.</p>
           <form onsubmit="return adamUnlock(event)">
             <input type="password" id="adamPin" class="code-input" inputmode="numeric" maxlength="4" placeholder="••••" autocomplete="off">
             <div class="adam-token-row" id="adamTokenRow" style="display:none;">
@@ -555,6 +555,72 @@
               <div class="table-scroll"><table><thead><tr><th>Date</th><th>Solde</th><th>Variation</th></tr></thead><tbody id="adamChartRows"></tbody></table></div>
             </details>
             <p class="hint adam-trend-note">Chaque jour : banques du jour − solde Euro de KANGA à cette date ± autres montants actuels.</p>
+          </div>
+
+          <div class="section-head" id="finHead">
+            <h2>Mes finances</h2>
+            <span class="adam-notes-lock"><svg class="ic"><use href="#i-lock"/></svg>Lues par le serveur bancaire, jamais dans Firebase</span>
+          </div>
+          <div class="panel pad fin" id="finPanel">
+            <div id="finNotice"></div>
+            <div class="fin-toolbar">
+              <div class="adam-seg fin-monthnav" role="group" aria-label="Mois affiché">
+                <button type="button" onclick="finMonth(-1)" aria-label="Mois précédent">‹</button>
+                <button type="button" id="finMonthLbl" onclick="finMonth(0)" title="Revenir au mois en cours">—</button>
+                <button type="button" onclick="finMonth(1)" aria-label="Mois suivant">›</button>
+              </div>
+              <button class="btn btn-sm" id="finSyncBtn" onclick="finLoad(true)"><svg class="ic"><use href="#i-restore"/></svg><span>Lire les opérations</span></button>
+            </div>
+            <div class="aa-kpis" id="finKpis"></div>
+
+            <div class="fin-cols">
+              <div>
+                <div class="fin-sub">Où part l'argent <small id="finCatNote"></small></div>
+                <div id="finCats"></div>
+              </div>
+              <div>
+                <div class="fin-sub">Revenus et dépenses fixes <small>réellement passés ce mois-ci, comparés au prévu</small></div>
+                <div id="finRules"></div>
+                <details class="fin-formbox" id="finRuleBox">
+                  <summary>Ajouter ou modifier une ligne</summary>
+                  <form class="fin-form" onsubmit="return finRuleSubmit(event)">
+                    <div class="fgroup fin-wide"><label for="finRuleLabel">Nom</label><input type="text" id="finRuleLabel" placeholder="Ex. Loyer, Free Mobile, Salaire…" maxlength="60"></div>
+                    <div class="fgroup"><label for="finRuleKind">Type</label>
+                      <select id="finRuleKind" onchange="finKindChange(false)"><option value="out">Dépense fixe</option><option value="in">Entrée attendue</option></select></div>
+                    <div class="fgroup"><label for="finRuleCat">Catégorie</label><select id="finRuleCat"></select></div>
+                    <div class="fgroup fin-wide"><label for="finRuleKw">Mots du libellé bancaire (séparés par des virgules)</label>
+                      <input type="text" id="finRuleKw" placeholder="Ex. FREE MOBILE, FREE SAS" maxlength="200" autocomplete="off"></div>
+                    <div class="fgroup"><label for="finRuleAmt">Montant prévu (€)</label><input type="number" step="0.01" min="0" id="finRuleAmt" placeholder="0,00"></div>
+                    <div class="fgroup"><label for="finRuleDay">Jour du mois (facultatif)</label><input type="number" min="1" max="31" id="finRuleDay" placeholder="Ex. 5"></div>
+                    <div class="adam-form-btns fin-wide">
+                      <button type="submit" class="btn btn-primary" id="finRuleBtn"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
+                      <button type="button" class="btn btn-ghost" id="finRuleCancel" onclick="finCancelEdit()" style="display:none;">Annuler</button>
+                    </div>
+                    <p class="hint fin-wide">Une opération est rattachée à la ligne dès qu'un de ces mots apparaît dans son libellé (« LECLER* » = commence par). Astuce : le bouton + à droite d'une opération remplit ce formulaire pour vous.</p>
+                  </form>
+                  <form class="fin-form fin-own" onsubmit="return finSaveOwn(event)">
+                    <div class="fgroup fin-wide"><label for="finOwn">Mes noms sur mes virements entre comptes (ces opérations sont exclues des totaux)</label>
+                      <input type="text" id="finOwn" placeholder="Ex. votre prénom et votre nom, comme sur le relevé" maxlength="200" autocomplete="off"></div>
+                    <div class="adam-form-btns fin-wide"><button type="submit" class="btn btn-sm">Enregistrer</button></div>
+                  </form>
+                </details>
+                <div id="finSuggest"></div>
+              </div>
+            </div>
+
+            <div class="fin-sub">Les 6 derniers mois <small>cliquez sur un mois pour l'afficher</small></div>
+            <div id="finTrend"></div>
+
+            <details class="adam-table" id="finTxBox">
+              <summary>Opérations du mois <span id="finTxCount"></span></summary>
+              <div class="fin-txtools"><input type="text" id="finSearch" placeholder="Rechercher une opération…" oninput="finPaintTx()"><span id="finCatFilter"></span></div>
+              <div id="finTxList"></div>
+            </details>
+            <details class="adam-table">
+              <summary>Données lues par compte</summary>
+              <div id="finCover"></div>
+            </details>
+            <p class="hint adam-trend-note">Virements et dépôts (entre mes comptes, envois à d'autres personnes) : exclus des totaux. Seules les opérations comptabilisées sont lues ; les paiements en attente apparaissent une fois validés par la banque.</p>
           </div>
 
           <div class="adam-grid">
@@ -626,7 +692,7 @@
             <div class="panel-title">Relier ou renouveler une banque</div>
             <div id="adamLinkInfo"></div>
             <div class="adam-links" id="adamLinks"></div>
-            <p class="hint" style="margin:12px 0 0;">L'accord donné à chaque banque dure jusqu'à 180 jours. Les soldes sont relus automatiquement 4 fois par jour ; « Actualiser » les relit tout de suite (au plus toutes les 5 minutes).</p>
+            <p class="hint" style="margin:12px 0 0;">L'accord donné à chaque banque dure jusqu'à 180 jours. Les soldes sont relus automatiquement jusqu'à 3 fois par jour ; « Actualiser » les relit tout de suite (au plus toutes les 5 minutes).</p>
           </div>
 
           <div class="adam-foot">
@@ -1000,5 +1066,6 @@
 
 <div class="toast" id="toast"></div>
 <script src="app.js"></script>
+<script src="finance.js"></script>
 </body>
 </html>

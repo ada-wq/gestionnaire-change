@@ -2234,6 +2234,7 @@ Règles :
 - Patrimoine total = solde Euro + solde CFA ÷ taux de référence + argent détenu par des personnes.
 - Patrimoine avec suivi = patrimoine total + effet de chaque transaction « en cours » du suivi + ajustements manuels. Effet d'une transaction en cours (taux = colonne taux_suivi) : sortie EUR + montant × taux ÷ taux du patrimoine avec suivi ; entrée EUR − montant × taux ÷ taux du patrimoine avec suivi ; sortie CFA + montant ÷ taux ; entrée CFA − montant ÷ taux. Une sortie en cours est une créance (on nous doit la contrepartie), une entrée en cours est une dette.
 - Si la section « Espace Adam » est présente : Solde après KANGA = Total de mes banques − Solde Euro de KANGA ± autres montants (chaque autre montant est déjà donné avec son effet). Cette section n'apparaît que lorsque Adam a déjà déverrouillé l'Espace Adam sur cet appareil pendant cette session ; si elle est absente et qu'on te parle du « solde après KANGA » ou des soldes bancaires, dis que ces données ne sont pas disponibles tant que l'Espace Adam n'a pas été ouvert.
+- Si la section « Finances perso » est présente : ce sont les opérations réelles des comptes d'Adam, en totaux par mois et par catégorie (virements entre comptes et envois à des tiers exclus). Entrées − dépenses = reste du mois. Compare le « constaté » au « prévu » des lignes fixes, signale les écarts, les lignes pas vues et ce qui pèse le plus. Elle n'apparaît que si l'Espace Adam est déverrouillé et que les opérations ont été lues.
 - Variation du patrimoine : compare les dates dans « Patrimoine jour par jour », repère les jours où il a baissé et liste les transactions de ces jours qui l'expliquent. Rappelle qu'un changement de l'argent détenu ou du taux de référence peut aussi le faire varier (ils ne sont pas dans l'historique).
 - Contrepartie entre Euro et CFA : montant CFA ≈ montant € × taux (taux de la transaction, sinon entre 650 et 700). Compare les noms (identiques, proches ou cités dans les remarques), les dates (quelques jours à quelques semaines d'écart) et pense aux paiements en plusieurs fois (somme de 2 ou 3 transactions). Propose les meilleurs candidats avec un niveau de confiance (fort, moyen, faible).
 - Anomalies à signaler : doublons, taux inhabituels, sorties sans contrepartie, suivis en cours depuis longtemps, soldes négatifs, montants très inhabituels.
@@ -2540,6 +2541,7 @@ function adamUnlock(e) {
 function adamLock(silent) {
   adamOpen = false; adamData = null;
   adamNotesStop();
+  if (typeof finClear === 'function') finClear();
   adamStore('kanga_adam_until', null);
   clearTimeout(adamPendingTimer);
   ['adamBanks', 'adamCalc', 'adamOthers', 'adamDonut', 'adamNotice'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
@@ -2588,6 +2590,7 @@ async function adamLoad(refresh, auto) {
     adamMergeSettings();
     await adamMigrateYoussouf();
     adamPaint();
+    if (typeof finEnsure === 'function') finEnsure();   // opérations des banques (Mes finances)
     const info = adamData.refresh;
     if (refresh && info && !auto) {
       if (info.skipped) toast(`Soldes relus ${adamAgo(adamData.refreshedAt)} : nouvelle actualisation possible dans ${Math.max(1, Math.ceil(info.waitSec / 60))} min`, 'err');
@@ -2786,10 +2789,14 @@ function adamChartLine(el, pts) {
 }
 
 // Erreur Enable Banking traduite pour Adam (le message technique reste en info-bulle)
-function adamErrText(err, hasAmount) {
-  const keep = hasAmount ? ' Le solde affiché est celui de la dernière lecture réussie.' : '';
-  if (/Error interacting with ASPSP|\b(429|5\d\d)\b/.test(err))
-    return 'La banque n\'a pas répondu à la dernière lecture (souvent passager, ou limite de lectures automatiques atteinte pour aujourd\'hui).' + keep;
+function adamErrText(err, hasAmount, session) {
+  const keep = hasAmount ? ' Le solde affiché est ancien (dernière lecture réussie).' : '';
+  if (/^(EXPIRED|REVOKED|CLOSED|CANCELLED|INVALID)$/.test(session || ''))
+    return 'L\'accord avec la banque n\'est plus actif : utilisez « Renouveler l\'accès ».' + keep;
+  if (/RATE_LIMIT|Enable Banking 429\b/.test(err))
+    return 'Limite de lectures de la banque atteinte : réessayez dans quelques heures.' + keep;
+  if (/Error interacting with ASPSP|Enable Banking 5\d\d\b/.test(err))
+    return 'Enable Banking n\'arrive pas à lire ce compte auprès de la banque.' + keep;
   if (/\b(401|403)\b|expired|consent|session/i.test(err))
     return 'Accès refusé par la banque : utilisez « Renouveler l\'accès ».' + keep;
   return err + keep;
@@ -2817,7 +2824,8 @@ function adamPaint() {
         <div class="adam-acc-main">
           <span class="adam-acc-name">${esc(a.name || 'Compte')}</span>
           <small>${esc(a.iban || a.currency)}${a.type ? ' · ' + (ADAM_TYPES[a.type] || a.type) : ''}${a.at ? ' · ' + adamAgo(a.at) : ''}</small>
-          ${a.error ? `<small class="adam-err${has ? ' soft' : ''}" title="${esc(a.error)}">${svgIc('alert')}${esc(adamErrText(a.error, has))}</small>` : ''}
+          ${a.error ? `<small class="adam-err${has ? ' soft' : ''}" title="${esc(a.error)}">${svgIc('alert')}${esc(adamErrText(a.error, has, a.session))}</small>
+          <small class="adam-tech">Détail : ${esc(a.error.replace(/ sur \/\S+/, ''))}${a.session ? ' · accord : ' + esc(a.session) : ''}</small>` : ''}
         </div>
         <span class="adam-acc-amt adam-money ${has && a.amount < 0 ? 'val-neg' : ''}">${has ? adamMoney(a.amount, a.currency) : '—'}</span>
       </div>`;
@@ -2876,6 +2884,7 @@ function adamPaint() {
   adamPaintNotice();
   adamPaintLinks();
   aaRender();
+  if (typeof finPaint === 'function') finPaint();
 }
 
 // Solde après KANGA = total de mes banques − solde Euro de KANGA ± autres montants
@@ -2933,6 +2942,7 @@ function adamDossierSection() {
     L.push('', '## Historique du total de mes banques (jour par jour, en €)', 'date;total_banques_eur');
     hist.forEach(h => L.push(`${h.d};${adamHistTotal(h).toFixed(2)}`));
   }
+  if (typeof finDossierSection === 'function') { const f = finDossierSection(); if (f) L.push(f); }
   return L.join('\n');
 }
 
