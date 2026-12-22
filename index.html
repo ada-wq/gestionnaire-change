@@ -581,6 +581,61 @@
             </div>
           </div>
 
+          <div class="section-head" id="fixHead">
+            <h2>Mes entrées et sorties fixes</h2>
+            <span class="adam-notes-lock"><svg class="ic"><use href="#i-lock"/></svg>Enregistrées sur le serveur, jamais dans GitHub</span>
+          </div>
+          <div class="panel pad fin" id="finFixed">
+            <div class="fix-cols">
+              <div class="fix-col">
+                <div class="fix-head"><h3>Entrées fixes</h3><span id="finFixInTotal"></span></div>
+                <div class="fix-list" id="finFixInList"></div>
+                <form class="fix-add" onsubmit="return finQuickAdd(event,'in')">
+                  <input type="text" id="finQNameIn" placeholder="Nom (ex. Salaire)" maxlength="60" aria-label="Nom de la nouvelle entrée fixe" autocomplete="off">
+                  <input type="number" id="finQAmtIn" step="0.01" min="0" inputmode="decimal" placeholder="Montant €" aria-label="Montant en euros">
+                  <input type="text" id="finQKwIn" placeholder="Mot du relevé (facultatif)" maxlength="80" aria-label="Mot du libellé bancaire" autocomplete="off">
+                  <button type="submit" class="btn btn-sm btn-primary"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
+                </form>
+              </div>
+              <div class="fix-col">
+                <div class="fix-head"><h3>Sorties fixes</h3><span id="finFixOutTotal"></span></div>
+                <div class="fix-list" id="finFixOutList"></div>
+                <form class="fix-add" onsubmit="return finQuickAdd(event,'out')">
+                  <input type="text" id="finQNameOut" placeholder="Nom (ex. Netflix)" maxlength="60" aria-label="Nom de la nouvelle sortie fixe" autocomplete="off">
+                  <input type="number" id="finQAmtOut" step="0.01" min="0" inputmode="decimal" placeholder="Montant €" aria-label="Montant en euros">
+                  <input type="text" id="finQKwOut" placeholder="Mot du relevé (facultatif)" maxlength="80" aria-label="Mot du libellé bancaire" autocomplete="off">
+                  <button type="submit" class="btn btn-sm btn-primary"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
+                </form>
+              </div>
+            </div>
+            <div id="finTotals"></div>
+            <p class="hint fix-hint">Le montant se change directement dans sa case. Le « mot du relevé » est ce qui apparaît sur votre banque (ex. NETFLIX ; sans mot, le nom sert de mot) : il sert à voir si la ligne est bien passée. Pour un envoi à une personne, mettez son nom tel qu'il est sur le relevé. <span id="finFixMonth"></span></p>
+            <div id="finSuggest"></div>
+            <details class="fin-formbox" id="finRuleBox">
+              <summary>Réglages détaillés d'une ligne (catégorie, jour du mois, plusieurs mots) et mes noms de virements</summary>
+              <form class="fin-form" onsubmit="return finRuleSubmit(event)">
+                <div class="fgroup fin-wide"><label for="finRuleLabel">Nom</label><input type="text" id="finRuleLabel" placeholder="Ex. Loyer, Free Mobile, Salaire…" maxlength="60"></div>
+                <div class="fgroup"><label for="finRuleKind">Type</label>
+                  <select id="finRuleKind" onchange="finKindChange(false)"><option value="out">Sortie fixe</option><option value="in">Entrée fixe</option></select></div>
+                <div class="fgroup"><label for="finRuleCat">Catégorie</label><select id="finRuleCat"></select></div>
+                <div class="fgroup fin-wide"><label for="finRuleKw">Mots du libellé bancaire (séparés par des virgules)</label>
+                  <input type="text" id="finRuleKw" placeholder="Ex. FREE MOBILE, FREE SAS" maxlength="200" autocomplete="off"></div>
+                <div class="fgroup"><label for="finRuleAmt">Montant prévu (€)</label><input type="number" step="0.01" min="0" id="finRuleAmt" placeholder="0,00"></div>
+                <div class="fgroup"><label for="finRuleDay">Jour du mois (facultatif)</label><input type="number" min="1" max="31" id="finRuleDay" placeholder="Ex. 5"></div>
+                <div class="adam-form-btns fin-wide">
+                  <button type="submit" class="btn btn-primary" id="finRuleBtn"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
+                  <button type="button" class="btn btn-ghost" id="finRuleCancel" onclick="finCancelEdit()" style="display:none;">Annuler</button>
+                </div>
+                <p class="hint fin-wide">Une opération est rattachée à la ligne dès qu'un de ces mots apparaît dans son libellé (« LECLER* » = commence par). Astuce : le bouton + à droite d'une opération (dans « Mes finances ») remplit ce formulaire pour vous.</p>
+              </form>
+              <form class="fin-form fin-own" onsubmit="return finSaveOwn(event)">
+                <div class="fgroup fin-wide"><label for="finOwn">Mes noms sur mes virements entre comptes (ces opérations sont exclues des totaux)</label>
+                  <input type="text" id="finOwn" placeholder="Ex. votre prénom et votre nom, comme sur le relevé" maxlength="200" autocomplete="off"></div>
+                <div class="adam-form-btns fin-wide"><button type="submit" class="btn btn-sm">Enregistrer</button></div>
+              </form>
+            </details>
+          </div>
+
           <div class="section-head" id="finHead">
             <h2>Mes finances</h2>
             <span class="adam-notes-lock"><svg class="ic"><use href="#i-lock"/></svg>Lues par le serveur bancaire, jamais dans Firebase</span>
@@ -597,40 +652,9 @@
             </div>
             <div class="aa-kpis" id="finKpis"></div>
 
-            <div class="fin-cols">
-              <div>
-                <div class="fin-sub">Où part l'argent <small id="finCatNote"></small></div>
-                <div id="finCats"></div>
-              </div>
-              <div>
-                <div class="fin-sub">Revenus et dépenses fixes <small>réellement passés ce mois-ci, comparés au prévu</small></div>
-                <div id="finRules"></div>
-                <div id="finTotals"></div>
-                <details class="fin-formbox" id="finRuleBox">
-                  <summary>Ajouter ou modifier une ligne</summary>
-                  <form class="fin-form" onsubmit="return finRuleSubmit(event)">
-                    <div class="fgroup fin-wide"><label for="finRuleLabel">Nom</label><input type="text" id="finRuleLabel" placeholder="Ex. Loyer, Free Mobile, Salaire…" maxlength="60"></div>
-                    <div class="fgroup"><label for="finRuleKind">Type</label>
-                      <select id="finRuleKind" onchange="finKindChange(false)"><option value="out">Dépense fixe</option><option value="in">Entrée attendue</option></select></div>
-                    <div class="fgroup"><label for="finRuleCat">Catégorie</label><select id="finRuleCat"></select></div>
-                    <div class="fgroup fin-wide"><label for="finRuleKw">Mots du libellé bancaire (séparés par des virgules)</label>
-                      <input type="text" id="finRuleKw" placeholder="Ex. FREE MOBILE, FREE SAS" maxlength="200" autocomplete="off"></div>
-                    <div class="fgroup"><label for="finRuleAmt">Montant prévu (€)</label><input type="number" step="0.01" min="0" id="finRuleAmt" placeholder="0,00"></div>
-                    <div class="fgroup"><label for="finRuleDay">Jour du mois (facultatif)</label><input type="number" min="1" max="31" id="finRuleDay" placeholder="Ex. 5"></div>
-                    <div class="adam-form-btns fin-wide">
-                      <button type="submit" class="btn btn-primary" id="finRuleBtn"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
-                      <button type="button" class="btn btn-ghost" id="finRuleCancel" onclick="finCancelEdit()" style="display:none;">Annuler</button>
-                    </div>
-                    <p class="hint fin-wide">Une opération est rattachée à la ligne dès qu'un de ces mots apparaît dans son libellé (« LECLER* » = commence par). Astuce : le bouton + à droite d'une opération remplit ce formulaire pour vous.</p>
-                  </form>
-                  <form class="fin-form fin-own" onsubmit="return finSaveOwn(event)">
-                    <div class="fgroup fin-wide"><label for="finOwn">Mes noms sur mes virements entre comptes (ces opérations sont exclues des totaux)</label>
-                      <input type="text" id="finOwn" placeholder="Ex. votre prénom et votre nom, comme sur le relevé" maxlength="200" autocomplete="off"></div>
-                    <div class="adam-form-btns fin-wide"><button type="submit" class="btn btn-sm">Enregistrer</button></div>
-                  </form>
-                </details>
-                <div id="finSuggest"></div>
-              </div>
+            <div class="fin-catsec">
+              <div class="fin-sub">Où part l'argent <small id="finCatNote"></small></div>
+              <div id="finCats"></div>
             </div>
 
             <div class="fin-sub">Les 6 derniers mois <small>cliquez sur un mois pour l'afficher</small></div>

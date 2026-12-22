@@ -202,7 +202,7 @@ let finMonthSel = '', finCat = '', finEditId = null, finLoading = false, finLoad
 function finClear() {
   finAcc = []; finTx = []; finForeign = 0; finTxVer++; finRowsKey = ''; finRowsMemo = [];
   finLoadedAt = 0; finMsg = ''; finCat = ''; finEditId = null; finShown = [];
-  ['finNotice', 'finKpis', 'finCats', 'finRules', 'finTotals', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+  ['finNotice', 'finKpis', 'finCats', 'finFixInList', 'finFixOutList', 'finFixInTotal', 'finFixOutTotal', 'finTotals', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
 }
 
 // Règles d'Adam : la version la plus récente l'emporte (le stockage du serveur peut être en retard d'une minute)
@@ -346,20 +346,7 @@ function finPaint() {
         <a href="#" onclick="finSetCat('virement');return false">voir</a></div>` : '')
     : '<div class="a-empty">Aucune dépense lue pour ce mois.</div>';
 
-  // lignes fixes
-  const cls = { ok: 'ok', diff: 'diff', late: 'late', miss: 'late', wait: 'wait' };
-  document.getElementById('finRules').innerHTML = m.rules.length ? m.rules.map(x => {
-    const r = x.rule;
-    return `<div class="fin-rule">
-      <div class="fin-rule-main"><b>${esc(r.label)}</b><small>${r.kind === 'in' ? 'Entrée' : 'Dépense'} · ${esc((FIN.CATS[r.cat] || {}).label || '')}${r.day ? ' · le ' + r.day : ''} · ${esc(r.kw.join(', '))}</small></div>
-      <div class="fin-rule-amt"><b class="adam-money">${x.n ? finMoney(x.sum) : '—'}</b><small class="adam-money">${r.expected ? 'prévu ' + finMoney(r.expected) : 'sans montant prévu'}</small></div>
-      <span class="fin-st ${cls[x.status.k]}">${esc(x.status.t)}${x.n > 1 ? ' ×' + x.n : ''}</span>
-      <button class="act-btn" onclick="finEditRule('${esc(r.id)}')" title="Modifier">${svgIc('edit')}</button>
-      <button class="act-btn act-del" onclick="finDeleteRule('${esc(r.id)}')" title="Supprimer">${svgIc('trash')}</button>
-    </div>`;
-  }).join('') : '<div class="a-empty">Aucune ligne pour l\'instant : ajoutez votre salaire, votre loyer, vos abonnements… ou partez des propositions ci-dessous.</div>';
-
-  finPaintTotals(m);
+  finPaintFixed(m);
   finPaintSuggest(rows);
   finPaintTrend(rows, ctx);
   finPaintTx(m);
@@ -399,17 +386,78 @@ function finTotalsHtml(out, inc, nOut, nIn, extra) {
     (extra ? `<p class="fin-tot-note">${extra}</p>` : '') + '</div>';
 }
 
-// Total de mes lignes fixes (montants prévus), indépendant du mois affiché
-function finPaintTotals(m) {
-  const el = document.getElementById('finTotals');
-  if (!el) return;
+// ── Section « Mes entrées et sorties fixes » : deux listes (entrées / sorties) avec montant modifiable ──
+function finPaintFixed(m) {
+  const inList = document.getElementById('finFixInList'), outList = document.getElementById('finFixOutList');
+  if (!inList || !outList) return;
   const by = k => m.rules.filter(x => x.rule.kind === k);
   const sum = list => FIN.r2(list.reduce((s, x) => s + (x.rule.expected || 0), 0));
-  const outs = by('out'), ins = by('in');
-  if (!outs.length && !ins.length) { el.innerHTML = ''; return; }
+  const ins = by('in'), outs = by('out');
+  const cls = { ok: 'ok', diff: 'diff', late: 'late', miss: 'late', wait: 'wait' };
+  const row = x => {
+    const r = x.rule;
+    return `<div class="fix-row">
+      <div class="fin-rule-main"><b>${esc(r.label)}</b><small>${esc((FIN.CATS[r.cat] || {}).label || '')}${r.day ? ' · le ' + r.day : ''} · ${esc(r.kw.join(', '))}${x.n ? ' · ce mois : ' + finMoney(x.sum) : ''}</small></div>
+      <label class="fix-amt"><input type="number" step="0.01" min="0" inputmode="decimal" value="${r.expected || ''}" placeholder="0,00" aria-label="Montant prévu : ${esc(r.label)}" onchange="finSetAmount('${esc(r.id)}', this.value)"><span>€</span></label>
+      <span class="fin-st ${cls[x.status.k]}">${esc(x.status.t)}${x.n > 1 ? ' ×' + x.n : ''}</span>
+      <button class="act-btn" onclick="finEditRule('${esc(r.id)}')" title="Modifier (catégorie, jour, mots)">${svgIc('edit')}</button>
+      <button class="act-btn act-del" onclick="finDeleteRule('${esc(r.id)}')" title="Supprimer">${svgIc('trash')}</button>
+    </div>`;
+  };
+  // pendant qu'on tape un montant, on ne refait pas les listes (sinon le curseur saute)
+  const ae = document.activeElement;
+  if (!(ae && ae.tagName === 'INPUT' && ae.closest('.fix-list'))) {
+    inList.innerHTML = ins.length ? ins.map(row).join('') : '<div class="a-empty">Aucune entrée fixe : ajoutez votre salaire ou une autre entrée régulière.</div>';
+    outList.innerHTML = outs.length ? outs.map(row).join('') : '<div class="a-empty">Aucune sortie fixe : ajoutez vos abonnements, forfaits, envois réguliers… ou utilisez les propositions ci-dessous.</div>';
+  }
+  const head = (list, n) => n ? `<b class="adam-money">${finMoney(sum(list))}</b> <small>par mois</small>` : '';
+  document.getElementById('finFixInTotal').innerHTML = head(ins, ins.length);
+  document.getElementById('finFixOutTotal').innerHTML = head(outs, outs.length);
+  const mo = document.getElementById('finFixMonth');
+  if (mo) mo.textContent = `Statut affiché : ${FIN.monthLabel(finMonthSel)} (changez de mois dans « Mes finances »).`;
   const noAmt = m.rules.filter(x => !x.rule.expected).length;
-  el.innerHTML = finTotalsHtml(sum(outs), sum(ins), outs.length, ins.length,
-    noAmt ? `${noAmt} ligne${noAmt > 1 ? 's' : ''} sans montant prévu : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.` : '');
+  document.getElementById('finTotals').innerHTML = (ins.length || outs.length)
+    ? finTotalsHtml(sum(outs), sum(ins), outs.length, ins.length,
+      noAmt ? `${noAmt} ligne${noAmt > 1 ? 's' : ''} sans montant : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.` : '')
+    : '';
+}
+
+// catégorie devinée d'après le nom (Netflix → Abonnements…) ; une entrée de 800 € ou plus = salaire
+function finGuessCat(kind, text, amount) {
+  const c = FIN.classify({ d: '', a: kind === 'in' ? 1 : -1, n: text }, { rules: [], own: [] }).cat;
+  if (FIN.CATS[c] && FIN.CATS[c].kind === kind) return kind === 'in' && c === 'rev' && amount >= 800 ? 'salaire' : c;
+  return kind === 'in' ? (amount >= 800 ? 'salaire' : 'rev') : 'autre';
+}
+const finNum = v => FIN.r2(Math.max(0, parseFloat(String(v == null ? '' : v).replace(',', '.')) || 0));
+
+// Ajout rapide : nom + montant (+ mot du relevé, sinon le nom sert de mot)
+async function finQuickAdd(e, kind) {
+  e.preventDefault();
+  const sfx = kind === 'in' ? 'In' : 'Out';
+  const nameEl = document.getElementById('finQName' + sfx), amtEl = document.getElementById('finQAmt' + sfx), kwEl = document.getElementById('finQKw' + sfx);
+  const label = nameEl.value.trim().slice(0, 60);
+  if (!label) { toast('Donnez un nom à la ligne', 'err'); nameEl.focus(); return false; }
+  const amt = finNum(amtEl.value);
+  const kw = (kwEl.value.trim() ? kwEl.value.split(/[,;\n]/).map(s => s.trim().slice(0, 40)).filter(Boolean).slice(0, 8) : [FIN.recKey(label) || FIN.norm(label)]).filter(Boolean);
+  if (!kw.length) { toast('Indiquez un mot du relevé (lettres)', 'err'); kwEl.focus(); return false; }
+  const conf = finConf(), rules = (conf.rules || []).slice();
+  if (rules.length >= 80) { toast('80 lignes au maximum', 'err'); return false; }
+  rules.push({ id: genId(), label, kw, kind, cat: finGuessCat(kind, kw[0], amt), expected: amt, day: 0 });
+  nameEl.value = ''; amtEl.value = ''; kwEl.value = '';
+  await finSaveConf({ rules, own: conf.own }, `« ${label} » ajouté`);
+  nameEl.focus();
+  return false;
+}
+
+// Changer le montant prévu d'une ligne, directement dans sa case
+function finSetAmount(id, raw) {
+  const conf = finConf(), rules = (conf.rules || []).slice();
+  const i = rules.findIndex(r => r.id === id);
+  if (i < 0) return;
+  const v = finNum(raw);
+  if (v === (rules[i].expected || 0)) return;
+  rules[i] = { ...rules[i], expected: v };
+  finSaveConf({ rules, own: conf.own }, `« ${rules[i].label} » : ${finMoney(v)} par mois`);
 }
 
 function finPaintSuggest(rows) {
@@ -419,13 +467,29 @@ function finPaintSuggest(rows) {
   if (!sug.length) { el.innerHTML = ''; return; }
   const outs = sug.filter(s => s.kind === 'out'), ins = sug.filter(s => s.kind === 'in');
   const sum = list => FIN.r2(list.reduce((s, x) => s + x.median, 0));
-  el.innerHTML = `<div class="fin-sub">Propositions <small>opérations qui reviennent chaque mois</small></div>` + sug.map((s, i) => `
+  el.innerHTML = `<div class="fin-sub fin-sug-head"><span>Propositions <small>opérations qui reviennent chaque mois : le montant se change après l'ajout</small></span>` +
+    (sug.length > 1 ? `<button class="btn btn-sm btn-primary" onclick="finAddSuggestions()">${svgIc('plus')}Tout ajouter</button>` : '') + `</div>` + sug.map((s, i) => `
     <div class="fin-sug">
       <div class="fin-rule-main"><b>${esc(s.label)}</b><small>${s.kind === 'in' ? 'Entrée' : 'Dépense'} · environ ${finMoney(s.median)} · ${s.months} mois · dernière le ${s.last.slice(8)}/${s.last.slice(5, 7)}</small></div>
-      <button class="btn btn-sm" onclick="finUseSuggestion(${i})">${svgIc('plus')}Ajouter</button>
+      <button class="btn btn-sm" onclick="finAddSuggestions(${i})">${svgIc('plus')}Ajouter</button>
     </div>`).join('') +
     `<div class="fin-sub fin-sub-tot">Total des propositions <small>si vous les gardez toutes</small></div>` +
     finTotalsHtml(sum(outs), sum(ins), outs.length, ins.length, '');
+}
+
+// Ajoute une proposition (ou toutes) comme ligne fixe, avec le montant constaté ; on le corrige ensuite dans la case
+async function finAddSuggestions(i) {
+  const all = window._finSug || [];
+  const list = i === undefined ? all : [all[i]].filter(Boolean);
+  const conf = finConf(), rules = (conf.rules || []).slice();
+  let n = 0;
+  list.forEach(s => {
+    if (rules.length >= 80 || rules.some(r => r.kind === s.kind && (r.kw || []).some(k => FIN.norm(k) === FIN.norm(s.kw)))) return;
+    rules.push({ id: genId(), label: s.label, kw: [s.kw], kind: s.kind, cat: s.cat, expected: s.median, day: 0 });
+    n++;
+  });
+  if (!n) { toast('Rien à ajouter', 'err'); return; }
+  await finSaveConf({ rules, own: conf.own }, n > 1 ? `${n} lignes ajoutées` : `« ${list[0].label} » ajouté`);
 }
 
 function finPaintTrend(rows, ctx) {
@@ -535,14 +599,6 @@ function finDeleteRule(id) {
   if (!r || !confirm(`Supprimer « ${r.label} » ?`)) return;
   if (finEditId === id) finCancelEdit();
   finSaveConf({ rules: conf.rules.filter(x => x.id !== id), own: conf.own }, `« ${r.label} » supprimé`);
-}
-function finUseSuggestion(i) {
-  const s = (window._finSug || [])[i];
-  if (!s) return;
-  finEditId = null;
-  document.querySelector('#finRuleBtn span').textContent = 'Ajouter';
-  document.getElementById('finRuleCancel').style.display = '';
-  finFormFill({ label: s.label, kind: s.kind, cat: s.cat, kw: [s.kw], expected: s.median });
 }
 function finRuleFromTx(i) {
   const t = finShown[i];
