@@ -207,7 +207,7 @@ let finMonthSel = '', finCat = '', finEditId = null, finLoading = false, finLoad
 function finClear() {
   finAcc = []; finTx = []; finForeign = 0; finTxVer++; finRowsKey = ''; finRowsMemo = [];
   finLoadedAt = 0; finMsg = ''; finCat = ''; finEditId = null; finShown = [];
-  ['finNotice', 'finKpis', 'finFlow', 'finCats', 'finFixInList', 'finFixOutList', 'finFixInTotal', 'finFixOutTotal', 'finTotals', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+  ['finNotice', 'finKpis', 'finSpend', 'finFixInList', 'finFixOutList', 'finFixInTotal', 'finFixOutTotal', 'finTotals', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
 }
 
 // Règles d'Adam : la version la plus récente l'emporte (le stockage du serveur peut être en retard d'une minute)
@@ -307,7 +307,12 @@ function finMonth(delta) {
   finMonthSel = delta === 0 ? FIN.today().slice(0, 7) : FIN.shift(finMonthSel || FIN.today().slice(0, 7), delta);
   finPaint();
 }
-function finSetCat(c) { finCat = finCat === c ? '' : c; document.getElementById('finTxBox').open = !!finCat; finPaintTx(); finPaintCatsActive(); }
+function finSetCat(c) {
+  finCat = finCat === c ? '' : c;
+  const box = document.getElementById('finTxBox');
+  box.open = !!finCat; finPaintTx();
+  if (finCat) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
 function finAgo(iso) { return iso ? adamAgo(iso) : 'jamais'; }
 const finMoney = v => fmtEuro(v);
 function finErrText(e) {
@@ -335,9 +340,8 @@ function finPaint() {
     tile('Reste du mois', m.rest, rate === null ? 'aucune entrée vue' : `${rate} % des entrées`, m.rest < 0 ? 'val-neg' : 'val-pos') +
     tile('Fixes par mois', m.fixedExpected, m.fixedExpected ? `${finMoney(m.fixedPaid)} déjà payés` : 'ajoutez vos lignes fixes');
 
-  finPaintFlow(m);
-  finPaintCats(m);
   finPaintFixed(m);
+  finPaintSpend(m);
   finPaintSuggest(rows);
   finPaintTrend(rows, ctx);
   finPaintTx(m);
@@ -346,10 +350,6 @@ function finPaint() {
   if (ownEl && document.activeElement !== ownEl) ownEl.value = (conf.own || []).join(', ');
   finKindChange(true);
 }
-function finPaintCatsActive() {
-  document.querySelectorAll('#finCats .fin-cat').forEach(el => el.classList.toggle('on', el.dataset.c === finCat));
-}
-
 function finPaintNotice(rows) {
   const el = document.getElementById('finNotice');
   const banks = (adamData && adamData.banks) || [];
@@ -406,11 +406,61 @@ function finPaintFixed(m) {
   document.getElementById('finFixOutTotal').innerHTML = head(outs, outs.length);
   const mo = document.getElementById('finFixMonth');
   if (mo) mo.textContent = `Statut affiché : ${FIN.monthLabel(finMonthSel)} (changez de mois dans « Mes finances »).`;
+  document.getElementById('finTotals').innerHTML = finFixBars(m, ins, outs);
+}
+
+// Trois barres simples : entrées fixes, charges fixes, ce qu'il reste après les charges fixes (montants prévus des lignes)
+function finFixBars(m, ins, outs) {
+  if (!ins.length && !outs.length) return '';
+  const sumExp = list => FIN.r2(list.reduce((s, x) => s + (x.rule.expected || 0), 0));
+  const sumAct = list => FIN.r2(list.reduce((s, x) => s + x.sum, 0));
+  const inc = sumExp(ins), out = sumExp(outs), left = FIN.r2(inc - out);
+  const max = Math.max(inc, out, Math.abs(left), 1);
+  const row = (label, sub, v, col, cls) => `<div class="fin-brow"><span class="fin-bname">${label}<small>${sub}</small></span>
+    <span class="fin-track big"><i style="width:${(Math.abs(v) < 0.005 ? 0 : Math.max(1.5, Math.abs(v) / max * 100)).toFixed(1)}%;background:${col}"></i></span><b class="adam-money ${cls || ''}">${finMoney(v)}</b></div>`;
   const noAmt = m.rules.filter(x => !x.rule.expected).length;
-  document.getElementById('finTotals').innerHTML = (ins.length || outs.length)
-    ? finTotalsHtml(sum(outs), sum(ins), outs.length, ins.length,
-      noAmt ? `${noAmt} ligne${noAmt > 1 ? 's' : ''} sans montant : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.` : '')
-    : '';
+  return `<div class="fin-bars">` +
+    (ins.length ? row('Entrées fixes', `reçu ce mois : ${finMoney(sumAct(ins))}`, inc, 'var(--v-in)') : '') +
+    (outs.length ? row('Charges fixes', `≈ ${finMoney(FIN.r2(out * 12))} par an · payé ce mois : ${finMoney(sumAct(outs))}`, out, 'var(--v-fix)') : '') +
+    (ins.length && outs.length ? row('Reste après charges fixes', 'entrées − charges fixes', left, left < 0 ? 'var(--v-neg)' : 'var(--v-in)', left < 0 ? 'val-neg' : 'val-pos') : '') +
+    (noAmt ? `<p class="fin-tot-note">${noAmt} ligne${noAmt > 1 ? 's' : ''} sans montant : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.</p>` : '') + `</div>`;
+}
+
+// Où part le reste : dépenses du mois hors charges fixes, par catégorie, avec le détail des opérations de chaque catégorie
+const finOpenCats = new Set();
+function finToggleCat(el) { if (el.open) finOpenCats.add(el.dataset.c); else finOpenCats.delete(el.dataset.c); }
+function finPaintSpend(m) {
+  const el = document.getElementById('finSpend');
+  if (!el) return;
+  const sumExp = k => FIN.r2(m.rules.filter(x => x.rule.kind === k).reduce((s, x) => s + (x.rule.expected || 0), 0));
+  const plannedIn = sumExp('in'), plannedOut = sumExp('out');
+  const base = plannedIn > 0 ? FIN.r2(plannedIn - plannedOut) : null;   // ce qu'on peut dépenser après les charges fixes
+  const spent = m.varExp;
+  const cats = Object.entries(m.varCat).filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[1] - a[1]);
+  const nav = `<div class="adam-seg fin-monthnav" role="group" aria-label="Mois affiché"><button type="button" onclick="finMonth(-1)" aria-label="Mois précédent">‹</button><button type="button" class="lbl" onclick="finMonth(0)" title="Revenir au mois en cours">${esc(FIN.monthLabel(finMonthSel))}</button><button type="button" onclick="finMonth(1)" aria-label="Mois suivant">›</button></div>`;
+  let html = `<div class="fin-spend-head"><div class="fin-sub">Où part le reste <small>dépenses du mois hors charges fixes</small></div>${nav}</div>`;
+  if (!cats.length) { el.innerHTML = html + '<div class="a-empty">Aucune dépense hors charges fixes lue pour ce mois.</div>'; return; }
+  if (base !== null) {
+    const pct = base > 0 ? spent / base * 100 : 100, over = spent > base;
+    html += `<div class="fin-meter"><div class="fin-meter-top"><span>Reste après charges fixes : <b class="adam-money">${finMoney(base)}</b></span>
+        <span>${over ? 'Dépassé de' : 'Il reste'} <b class="adam-money ${over ? 'val-neg' : 'val-pos'}">${finMoney(Math.abs(FIN.r2(base - spent)))}</b></span></div>
+      <div class="fin-meter-bar" role="img" aria-label="${finMoney(spent)} dépensés sur ${finMoney(base)}"><i style="width:${Math.min(100, pct).toFixed(1)}%;background:${over ? 'var(--v-neg)' : 'var(--v-var)'}"></i></div>
+      <small><span class="adam-money">${finMoney(spent)}</span> déjà dépensés hors charges fixes (${Math.round(pct)} %)</small></div>`;
+  }
+  const max = Math.max(...cats.map(([, v]) => v), 1);
+  const denom = base !== null && base > 0 ? base : spent, denomLbl = base !== null && base > 0 ? 'du reste' : 'des dépenses';
+  html += cats.map(([c, v]) => {
+    const list = m.rows.filter(r => r.cat === c && !r.rule).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
+    return `<details class="fin-sp" data-c="${c}" ontoggle="finToggleCat(this)"${finOpenCats.has(c) ? ' open' : ''}>
+      <summary><span class="fin-sp-name">${esc(FIN.CATS[c].label)}<small>${list.length} opération${list.length > 1 ? 's' : ''}</small></span>
+        <span class="fin-track"><i style="width:${Math.max(2, v / max * 100).toFixed(1)}%"></i></span>
+        <b class="adam-money">${finMoney(v)}</b><small>${denom > 0 ? Math.round(v / denom * 100) : 0} % ${denomLbl}</small></summary>
+      <div class="fin-sp-list">${list.slice(0, 40).map(r => `<div class="fin-sp-tx"><span class="fin-sp-d">${r.d.slice(8)}/${r.d.slice(5, 7)}</span><span class="fin-sp-n" title="${esc(r.n)}">${esc(r.n) || '—'}<small>${esc(r.acc)}</small></span><b class="adam-money">${finMoney(-r.a)}</b></div>`).join('')}
+        ${list.length > 40 ? `<div class="hint">${list.length - 40} autres opérations : voir « Opérations du mois » plus bas.</div>` : ''}</div></details>`;
+  }).join('');
+  if (m.trfIn || m.trfOut) html += `<div class="fin-trf">Virements et dépôts exclus : <b class="adam-money">+${finMoney(m.trfIn)}</b> / <b class="adam-money">−${finMoney(m.trfOut)}</b>
+      <a href="#" onclick="finSetCat('virement');return false">voir</a></div>`;
+  el.innerHTML = html;
 }
 
 // catégorie devinée d'après le nom (Netflix → Abonnements…) ; une entrée de 800 € ou plus = salaire
@@ -485,8 +535,6 @@ async function finAddSuggestions(i) {
 
 // ── Graphiques ──
 // Couleurs (variables CSS --v-*) : bleu = charges fixes, orange = autres dépenses, turquoise = entrées / ce qui reste, rouge = déficit.
-const finR0 = v => Math.round(v).toLocaleString('fr-FR') + ' €';
-const finS0 = v => (v < 0 ? '−' : '') + finR0(Math.abs(v));
 const finMonthShort = mo => { const [y, n] = mo.split('-').map(Number); return new Date(Date.UTC(y, n - 1, 1)).toLocaleDateString('fr-FR', { month: 'short', timeZone: 'UTC' }); };
 let finLastW = 0;
 
@@ -525,84 +573,6 @@ function finBindTip(host, W, items) {
   });
 }
 
-// 1) Du salaire à ce qu'il reste : entrées → charges fixes → autres dépenses → reste
-function finPaintFlow(m) {
-  const el = document.getElementById('finFlow');
-  if (!el) return;
-  const note = document.getElementById('finFlowNote');
-  if (!m.rows.length) { if (note) note.textContent = ''; el.innerHTML = '<div class="a-empty">Rien lu pour ce mois : cliquez sur « Lire les opérations » ou changez de mois.</div>'; return; }
-  const inc = m.inc, fix = m.fixExp, vr = m.varExp, rest = m.rest, afterFix = FIN.r2(inc - fix);
-  const cur = FIN.today().slice(0, 7);
-  const dueList = finMonthSel >= cur ? m.rules.filter(x => x.rule.kind === 'out' && x.n === 0 && x.rule.expected > 0) : [];
-  const due = FIN.r2(dueList.reduce((s, x) => s + x.rule.expected, 0));
-  if (note) note.textContent = FIN.monthLabel(finMonthSel);
-  const steps = [
-    { name: 'Entrées', lines: ['Entrées'], a: 0, b: inc, v: inc, col: 'var(--v-in)', anchor: true },
-    { name: 'Charges fixes payées', lines: ['Charges', 'fixes'], a: inc, b: afterFix, v: fix, col: 'var(--v-fix)' },
-    { name: 'Autres dépenses', lines: ['Autres', 'dépenses'], a: afterFix, b: rest, v: vr, col: 'var(--v-var)' },
-    { name: rest < 0 ? 'Déficit' : 'Il reste', lines: [rest < 0 ? 'Déficit' : 'Il reste'], a: 0, b: rest, v: rest, col: rest < 0 ? 'var(--v-neg)' : 'var(--v-in)', anchor: true }
-  ];
-  const W = Math.max(260, Math.round(el.clientWidth || 440)), H = 292, L = 46, R = 8, T = 30, B = 46;
-  finLastW = el.clientWidth || finLastW;
-  const ends = steps.flatMap(s => [s.a, s.b]);
-  const { y0, y1, step } = finNiceScale(Math.min(0, ...ends), Math.max(0, ...ends));
-  const y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
-  const slot = (W - L - R) / steps.length, bw = Math.min(24, slot * 0.5);
-  let bars = '', links = '';
-  const items = [];
-  steps.forEach((s, i) => {
-    const cx = L + slot * (i + 0.5), x = cx - bw / 2;
-    const top = y(Math.max(s.a, s.b)), bot = y(Math.min(s.a, s.b));
-    const path = s.anchor ? finBarPath(x, top, bot, bw, s.v >= 0 ? 4 : 0, s.v >= 0 ? 0 : 4) : finBarPath(x, top, bot, bw, 4, 4);
-    const full = s.anchor ? finMoney(s.v) : (s.v > 0.004 ? '−' + finMoney(s.v) : finMoney(0));   // une dépense s'affiche en négatif (pas de « −0 »)
-    s.full = full;
-    const label = s.anchor ? finS0(s.v) : (Math.round(s.v) > 0 ? '−' + finR0(s.v) : finR0(0));
-    const ly = Math.min(top, bot) - 7;   // la valeur se lit toujours au-dessus de la marque (pour un déficit : au-dessus de la ligne zéro)
-    const pct = inc > 0 && i > 0 ? `${Math.round(Math.abs(s.v) / inc * 100)} % des entrées` : '';
-    const html = `<small>${s.name}</small><b>${full}</b>${pct ? `<small>${pct}</small>` : ''}`;
-    items.push({ html, x: cx, y: Math.min(top, bot) });
-    bars += `<g class="fv-hit" tabindex="0" role="img" aria-label="${s.name} : ${full}">
-      <rect x="${(cx - slot / 2).toFixed(1)}" y="${T - 20}" width="${slot.toFixed(1)}" height="${H - T - B + 20}" fill="transparent"/>
-      <path d="${path}" fill="${s.col}" class="fv-mark"/>
-      <text x="${cx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" class="fv-val adam-money">${label}</text></g>
-      <text x="${cx.toFixed(1)}" y="${H - B + 17}" text-anchor="middle" class="fv-cat">${s.lines.map((t, k) => `<tspan x="${cx.toFixed(1)}" dy="${k ? 13 : 0}">${t}</tspan>`).join('')}</text>`;
-    if (i < steps.length - 1) {
-      const nx = L + slot * (i + 1.5) - bw / 2;
-      links += `<line x1="${(x + bw).toFixed(1)}" x2="${nx.toFixed(1)}" y1="${y(s.b).toFixed(1)}" y2="${y(s.b).toFixed(1)}" class="fv-link"/>`;
-    }
-  });
-  const sum = rest >= 0 ? `Il reste ${finMoney(rest)} sur ${finMoney(inc)} d'entrées` : `Dépenses supérieures aux entrées de ${finMoney(-rest)}`;
-  const table = `<details class="adam-table"><summary>Voir les valeurs</summary><div class="table-scroll"><table><thead><tr><th>Étape</th><th>Montant</th><th>Part des entrées</th></tr></thead><tbody>` +
-    steps.map((s, i) => `<tr><td>${s.name}</td><td class="adam-money">${s.full}</td><td>${inc > 0 && i > 0 ? Math.round(s.v / inc * 100) + ' %' : '—'}</td></tr>`).join('') + '</tbody></table></div></details>';
-  const line = (label, v, cls, strong) => `<div class="fv-line${strong ? ' strong' : ''}"><span>${label}</span><b class="adam-money ${cls || ''}">${v}</b></div>`;
-  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="a-svg fv-svg" role="group" aria-label="${sum}">
-      ${finGridSvg(y, y0, y1, step, L, W, R)}${links}${bars}</svg><div class="adam-tip adam-money" style="display:none"></div>
-    <div class="fv-sum">
-      ${line('Après vos charges fixes', finMoney(afterFix), afterFix < 0 ? 'val-neg' : '')}
-      ${line(rest < 0 ? 'Déficit après toutes les dépenses' : 'Il reste après toutes les dépenses', finMoney(rest), rest < 0 ? 'val-neg' : 'val-pos', !due)}
-      ${due ? line(`Charges fixes pas encore passées (${dueList.length})`, '−' + finMoney(due), '') + line('Il vous reste vraiment', finMoney(FIN.r2(rest - due)), rest - due < 0 ? 'val-neg' : 'val-pos', true) : ''}
-    </div>${table}`;
-  finBindTip(el, W, items);
-}
-
-// 2) Où part l'argent : charges fixes d'un bloc, puis classement des autres dépenses (une seule couleur)
-function finPaintCats(m) {
-  const outs = Object.entries(m.varCat).filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[1] - a[1]);
-  const rowsAll = (m.fixExp >= 0.005 ? [{ fixed: true, v: m.fixExp }] : []).concat(outs.map(([c, v]) => ({ c, v })));
-  const max = Math.max(...rowsAll.map(r => Math.abs(r.v)), 1);
-  document.getElementById('finCatNote').textContent = m.exp ? `${finMoney(m.exp)} dépensés · ${m.rows.length} opérations` : '';
-  document.getElementById('finCats').innerHTML = rowsAll.length ? rowsAll.map(r => `
-      <div class="fin-cat${r.fixed ? ' fixed' : ''}${finCat === r.c ? ' on' : ''}"${r.fixed ? ' title="Détail dans « Mes entrées et sorties fixes »"' : ` data-c="${r.c}" onclick="finSetCat('${r.c}')" title="Voir les opérations"`}>
-        <span class="fin-cat-name">${r.fixed ? 'Charges fixes' : esc(FIN.CATS[r.c].label)}</span>
-        <span class="fin-track"><i style="width:${Math.max(2, Math.abs(r.v) / max * 100).toFixed(1)}%"></i></span>
-        <b class="adam-money">${finMoney(r.v)}</b>
-        <small>${m.exp > 0 ? Math.round(r.v / m.exp * 100) : 0} %</small>
-      </div>`).join('') +
-    ((m.trfIn || m.trfOut) ? `<div class="fin-trf">Virements et dépôts exclus : <b class="adam-money">+${finMoney(m.trfIn)}</b> / <b class="adam-money">−${finMoney(m.trfOut)}</b>
-        <a href="#" onclick="finSetCat('virement');return false">voir</a></div>` : '')
-    : '<div class="a-empty">Aucune dépense lue pour ce mois.</div>';
-}
-
 // 3) Six derniers mois : colonnes = charges fixes + autres dépenses ; point = entrées du mois
 function finPickMonth(mo) { finMonthSel = mo; finPaint(); }
 function finPaintTrend(rows, ctx) {
@@ -611,6 +581,7 @@ function finPaintTrend(rows, ctx) {
   const el = document.getElementById('finTrend');
   if (!list.some(s => s.rows.length)) { el.innerHTML = '<div class="a-empty">Pas encore d\'opérations sur ces mois.</div>'; return; }
   const W = Math.max(280, Math.round(el.clientWidth || 700)), H = 270, L = 46, R = 10, T = 22, B = 32;
+  finLastW = el.clientWidth || 0;
   const top = Math.max(...list.map(s => Math.max(s.inc, s.exp)), 1);
   const { y0, y1, step } = finNiceScale(0, top);
   const y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
@@ -648,7 +619,7 @@ function finPaintTrend(rows, ctx) {
 
 // les graphiques se mesurent sur la largeur de leur cadre : on les redessine si la fenêtre change nettement de largeur
 window.addEventListener('resize', () => {
-  const el = document.getElementById('finFlow');
+  const el = document.getElementById('finTrend');
   if (!el || !adamOpen) return;
   clearTimeout(window._finRz);
   window._finRz = setTimeout(() => { const w = el.clientWidth; if (w && Math.abs(w - finLastW) > 30) { finLastW = w; finPaint(); } }, 200);
