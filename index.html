@@ -557,6 +557,30 @@
             <p class="hint adam-trend-note">Chaque jour : banques du jour − solde Euro de KANGA à cette date ± autres montants actuels.</p>
           </div>
 
+          <div class="adam-grid">
+            <div class="panel adam-after">
+              <div class="panel-head"><h2>Calcul du solde après KANGA</h2></div>
+              <div class="adam-calc" id="adamCalc"></div>
+              <div class="adam-others-head">Autres montants <small>(Youssouf, liquide, argent chez quelqu'un, dette…)</small></div>
+              <div class="adam-others" id="adamOthers"></div>
+              <form class="adam-yous adam-other-form" onsubmit="return adamAddOther(event)">
+                <div class="fgroup"><label for="adamOtherLabel">Libellé</label><input type="text" id="adamOtherLabel" placeholder="Ex. Youssouf, liquide…" maxlength="60"></div>
+                <div class="fgroup"><label for="adamOtherAmt">Montant (€)</label><input type="number" step="0.01" id="adamOtherAmt" placeholder="0,00"></div>
+                <div class="fgroup"><label for="adamOtherOp">Effet</label>
+                  <select id="adamOtherOp"><option value="-">À retirer</option><option value="+">À ajouter</option></select>
+                </div>
+                <div class="adam-form-btns">
+                  <button type="submit" class="btn btn-primary" id="adamOtherBtn"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
+                  <button type="button" class="btn btn-ghost" id="adamOtherCancel" onclick="adamCancelEdit()" style="display:none;">Annuler</button>
+                </div>
+              </form>
+            </div>
+            <div class="panel pad">
+              <div class="panel-title">Répartition par banque</div>
+              <div class="donut-wrap" id="adamDonut"></div>
+            </div>
+          </div>
+
           <div class="section-head" id="finHead">
             <h2>Mes finances</h2>
             <span class="adam-notes-lock"><svg class="ic"><use href="#i-lock"/></svg>Lues par le serveur bancaire, jamais dans Firebase</span>
@@ -581,6 +605,7 @@
               <div>
                 <div class="fin-sub">Revenus et dépenses fixes <small>réellement passés ce mois-ci, comparés au prévu</small></div>
                 <div id="finRules"></div>
+                <div id="finTotals"></div>
                 <details class="fin-formbox" id="finRuleBox">
                   <summary>Ajouter ou modifier une ligne</summary>
                   <form class="fin-form" onsubmit="return finRuleSubmit(event)">
@@ -621,30 +646,6 @@
               <div id="finCover"></div>
             </details>
             <p class="hint adam-trend-note">Virements et dépôts (entre mes comptes, envois à d'autres personnes) : exclus des totaux. Seules les opérations comptabilisées sont lues ; les paiements en attente apparaissent une fois validés par la banque.</p>
-          </div>
-
-          <div class="adam-grid">
-            <div class="panel adam-after">
-              <div class="panel-head"><h2>Calcul du solde après KANGA</h2></div>
-              <div class="adam-calc" id="adamCalc"></div>
-              <div class="adam-others-head">Autres montants <small>(Youssouf, liquide, argent chez quelqu'un, dette…)</small></div>
-              <div class="adam-others" id="adamOthers"></div>
-              <form class="adam-yous adam-other-form" onsubmit="return adamAddOther(event)">
-                <div class="fgroup"><label for="adamOtherLabel">Libellé</label><input type="text" id="adamOtherLabel" placeholder="Ex. Youssouf, liquide…" maxlength="60"></div>
-                <div class="fgroup"><label for="adamOtherAmt">Montant (€)</label><input type="number" step="0.01" id="adamOtherAmt" placeholder="0,00"></div>
-                <div class="fgroup"><label for="adamOtherOp">Effet</label>
-                  <select id="adamOtherOp"><option value="-">À retirer</option><option value="+">À ajouter</option></select>
-                </div>
-                <div class="adam-form-btns">
-                  <button type="submit" class="btn btn-primary" id="adamOtherBtn"><svg class="ic"><use href="#i-plus"/></svg><span>Ajouter</span></button>
-                  <button type="button" class="btn btn-ghost" id="adamOtherCancel" onclick="adamCancelEdit()" style="display:none;">Annuler</button>
-                </div>
-              </form>
-            </div>
-            <div class="panel pad">
-              <div class="panel-title">Répartition par banque</div>
-              <div class="donut-wrap" id="adamDonut"></div>
-            </div>
           </div>
 
           <div class="panel aa-card">

@@ -1302,6 +1302,16 @@ th { color:var(--brand-text); }
 .fin-st.ok { background:var(--green-dim); color:var(--green); }
 .fin-st.diff, .fin-st.late { background:var(--red-dim); color:var(--red); }
 .fin-st.wait { background:var(--amber-dim); color:var(--amber); }
+.fin-totals { margin-top:10px; padding:4px 12px; border:1px solid var(--border); border-radius:var(--r); background:var(--surface2); }
+.fin-tot { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; border-bottom:1px dashed var(--border); font-size:.86rem; }
+.fin-tot span { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.fin-tot small { font-size:.72rem; color:var(--text3); }
+.fin-tot b { font-variant-numeric:tabular-nums; white-space:nowrap; font-size:.95rem; }
+.fin-tot-net { border-bottom:none; border-top:1px solid var(--border); font-weight:600; }
+.fin-tot-net small { font-weight:400; }
+.fin-tot:last-child { border-bottom:none; }
+.fin-tot-note { margin:0 0 8px; font-size:.72rem; color:var(--text3); }
+.fin-sub-tot { margin-top:14px; }
 .fin-formbox { margin-top:10px; border:1px solid var(--border); border-radius:var(--r); background:var(--surface2); }
 .fin-formbox summary { cursor:pointer; padding:10px 14px; font-size:.8rem; font-weight:600; color:var(--text2); }
 .fin-form { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; padding:4px 14px 14px; }

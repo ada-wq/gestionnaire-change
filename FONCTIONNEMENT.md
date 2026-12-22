@@ -68,7 +68,7 @@ Ce que fait le Worker :
 1. Reçoit une requête de KANGA (authentifiée par un mot de passe, `ADAM_TOKEN`).
 2. Signe un jeton avec la clé privée et interroge Enable Banking.
 3. Renvoie les soldes à KANGA, avec les IBAN masqués.
-3 bis. **Opérations (« Mes finances »)** : lit aussi les opérations comptabilisées de chaque compte (route `/transactions`) et les garde en Cloudflare KV, un enregistrement par compte (`tx:<compte>`), réduites à date, montant et libellé. Aucune opération n'est écrite dans le dépôt GitHub ni dans Firebase. Le classement par catégorie, les totaux du mois et la comparaison avec les dépenses fixes prévues se font dans le navigateur (`finance.js`) ; les lignes d'Adam (salaire attendu, loyer, abonnements…) sont enregistrées dans les réglages du Worker (KV).
+3 bis. **Opérations (« Mes finances »)** : lit aussi les opérations comptabilisées de chaque compte (route `/transactions`) et les garde en Cloudflare KV, un enregistrement par compte (`tx:<compte>`), réduites à date, montant et libellé. Aucune opération n'est écrite dans le dépôt GitHub ni dans Firebase. Le classement par catégorie, les totaux du mois et la comparaison avec les dépenses fixes prévues (avec le total mensuel et annuel de ces lignes, et celui des propositions) se font dans le navigateur (`finance.js`) ; les lignes d'Adam (salaire attendu, loyer, abonnements…) sont enregistrées dans les réglages du Worker (KV).
 4. Stocke l'état (banques reliées, soldes, historique, réglages de l'Espace Adam) dans **Cloudflare KV**, une petite base clé-valeur gratuite attachée au Worker.
 5. Se relance tout seul toutes les 6 heures (`cron trigger`) pour rafraîchir les soldes même quand personne n'ouvre l'application.
 

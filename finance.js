@@ -202,7 +202,7 @@ let finMonthSel = '', finCat = '', finEditId = null, finLoading = false, finLoad
 function finClear() {
   finAcc = []; finTx = []; finForeign = 0; finTxVer++; finRowsKey = ''; finRowsMemo = [];
   finLoadedAt = 0; finMsg = ''; finCat = ''; finEditId = null; finShown = [];
-  ['finNotice', 'finKpis', 'finCats', 'finRules', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+  ['finNotice', 'finKpis', 'finCats', 'finRules', 'finTotals', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
 }
 
 // Règles d'Adam : la version la plus récente l'emporte (le stockage du serveur peut être en retard d'une minute)
@@ -328,7 +328,7 @@ function finPaint() {
     tile('Entrées', m.inc, `dont salaire et aides ${finMoney(sal)}`, 'val-pos') +
     tile('Dépenses', m.exp, `dont fixes ${finMoney(m.fixedPaid)}`) +
     tile('Reste du mois', m.rest, rate === null ? 'aucune entrée vue' : `${rate} % des entrées`, m.rest < 0 ? 'val-neg' : 'val-pos') +
-    tile('Fixes prévus', m.fixedExpected, m.fixedExpected ? `${finMoney(m.fixedPaid)} déjà payés` : 'ajoutez vos lignes fixes');
+    tile('Fixes par mois', m.fixedExpected, m.fixedExpected ? `${finMoney(m.fixedPaid)} déjà payés` : 'ajoutez vos lignes fixes');
 
   // où part l'argent
   const outs = Object.entries(m.byCat).filter(([c, v]) => FIN.CATS[c].kind === 'out' && Math.abs(v) >= 0.005).sort((a, b) => b[1] - a[1]);
@@ -359,6 +359,7 @@ function finPaint() {
     </div>`;
   }).join('') : '<div class="a-empty">Aucune ligne pour l\'instant : ajoutez votre salaire, votre loyer, vos abonnements… ou partez des propositions ci-dessous.</div>';
 
+  finPaintTotals(m);
   finPaintSuggest(rows);
   finPaintTrend(rows, ctx);
   finPaintTx(m);
@@ -387,15 +388,44 @@ function finPaintNotice(rows) {
   el.innerHTML = msgs.join('');
 }
 
+// Totaux mensuels d'une liste de montants : dépenses, entrées, reste (par mois et par an)
+function finTotalsHtml(out, inc, nOut, nIn, extra) {
+  const row = (cls, label, sub, v, vcls) => `<div class="fin-tot ${cls}"><span>${label}${sub ? `<small>${sub}</small>` : ''}</span><b class="adam-money ${vcls || ''}">${finMoney(v)}</b></div>`;
+  const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+  return '<div class="fin-totals">' +
+    (nOut ? row('', 'Dépenses par mois', plural(nOut, 'ligne') + ' · ≈ ' + finMoney(FIN.r2(out * 12)) + ' par an', out) : '') +
+    (nIn ? row('', 'Entrées par mois', plural(nIn, 'ligne'), inc, 'val-pos') : '') +
+    (nOut && nIn ? row('fin-tot-net', 'Reste après ces lignes', 'entrées − dépenses', FIN.r2(inc - out), inc - out < 0 ? 'val-neg' : 'val-pos') : '') +
+    (extra ? `<p class="fin-tot-note">${extra}</p>` : '') + '</div>';
+}
+
+// Total de mes lignes fixes (montants prévus), indépendant du mois affiché
+function finPaintTotals(m) {
+  const el = document.getElementById('finTotals');
+  if (!el) return;
+  const by = k => m.rules.filter(x => x.rule.kind === k);
+  const sum = list => FIN.r2(list.reduce((s, x) => s + (x.rule.expected || 0), 0));
+  const outs = by('out'), ins = by('in');
+  if (!outs.length && !ins.length) { el.innerHTML = ''; return; }
+  const noAmt = m.rules.filter(x => !x.rule.expected).length;
+  el.innerHTML = finTotalsHtml(sum(outs), sum(ins), outs.length, ins.length,
+    noAmt ? `${noAmt} ligne${noAmt > 1 ? 's' : ''} sans montant prévu : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.` : '');
+}
+
 function finPaintSuggest(rows) {
   const el = document.getElementById('finSuggest');
   const sug = FIN.recurring(rows);
   window._finSug = sug;
-  el.innerHTML = sug.length ? `<div class="fin-sub">Propositions <small>opérations qui reviennent chaque mois</small></div>` + sug.map((s, i) => `
+  if (!sug.length) { el.innerHTML = ''; return; }
+  const outs = sug.filter(s => s.kind === 'out'), ins = sug.filter(s => s.kind === 'in');
+  const sum = list => FIN.r2(list.reduce((s, x) => s + x.median, 0));
+  el.innerHTML = `<div class="fin-sub">Propositions <small>opérations qui reviennent chaque mois</small></div>` + sug.map((s, i) => `
     <div class="fin-sug">
       <div class="fin-rule-main"><b>${esc(s.label)}</b><small>${s.kind === 'in' ? 'Entrée' : 'Dépense'} · environ ${finMoney(s.median)} · ${s.months} mois · dernière le ${s.last.slice(8)}/${s.last.slice(5, 7)}</small></div>
       <button class="btn btn-sm" onclick="finUseSuggestion(${i})">${svgIc('plus')}Ajouter</button>
-    </div>`).join('') : '';
+    </div>`).join('') +
+    `<div class="fin-sub fin-sub-tot">Total des propositions <small>si vous les gardez toutes</small></div>` +
+    finTotalsHtml(sum(outs), sum(ins), outs.length, ins.length, '');
 }
 
 function finPaintTrend(rows, ctx) {
