@@ -362,6 +362,7 @@ function finSelMonths() {
 function finSetMonths(list) {
   finMonthsSel = [...new Set(list)].sort();
   finMonthSel = finMonthsSel[finMonthsSel.length - 1];
+  finXMonth = null;                                   // le formulaire des dépenses ajoutées revient au mois affiché
   finPaint();
 }
 // ‹ › font glisser toute la période d'un mois ; le libellé revient au seul mois en cours
@@ -571,17 +572,37 @@ function finPaintDash(m) {
 // { id, label, amount, month: 'AAAA-MM', every: true = chaque mois à partir de ce mois }
 const FIN_EXTRA_MAX = 60;
 function finExtrasFor(conf, months) {
-  const items = [];
+  const items = [], other = {};                       // other : les ajouts qui tombent sur d'autres mois (mois → nombre)
   let total = 0;
   (Array.isArray(conf.extras) ? conf.extras : []).forEach(e => {
+    if (!(e.amount > 0)) return;
     const n = months.filter(mo => (e.every ? mo >= e.month : mo === e.month)).length;
-    if (!n || !(e.amount > 0)) return;
+    if (!n) { other[e.month] = (other[e.month] || 0) + 1; return; }
     const t = FIN.r2(e.amount * n);
     items.push({ e, n, total: t });
     total = FIN.r2(total + t);
   });
   items.sort((a, b) => b.total - a.total);
-  return { items, total };
+  return { items, total, other };
+}
+// le mois choisi dans le formulaire : celui qu'on regarde, sauf si on en a choisi un autre depuis (on y reste tant qu'on ne change pas de mois)
+let finXMonth = null;
+function finXFormMonth() { return finXMonth && finXMonth.sel === finMonthSel ? finXMonth.val : (finMonthSel || FIN.today().slice(0, 7)); }
+function finXMonthPick(v) { finXMonth = { sel: finMonthSel, val: v }; }
+// liste de mois proposée : de 11 mois avant à 6 mois après le mois en cours, plus le mois voulu s'il est en dehors
+function finMonthOpts(value) {
+  const cur = FIN.today().slice(0, 7), set = new Set();
+  for (let mo = FIN.shift(cur, -11); mo <= FIN.shift(cur, 6); mo = FIN.shift(mo, 1)) set.add(mo);
+  [value, finMonthSel].forEach(v => { if (v) set.add(v); });
+  return [...set].sort().map(mo => `<option value="${mo}"${mo === value ? ' selected' : ''}>${esc(FIN.monthLabel(mo))}</option>`).join('');
+}
+// changer le mois d'une dépense déjà ajoutée
+function finExtraMonth(id, mo) {
+  const conf = finConf(), extras = (conf.extras || []).slice();
+  const i = extras.findIndex(x => x.id === id);
+  if (i < 0 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mo) || extras[i].month === mo) return;
+  extras[i] = { ...extras[i], month: mo };
+  finSaveConf({ rules: conf.rules, own: conf.own, extras }, `« ${extras[i].label} » : ${FIN.monthLabel(mo).toLowerCase()}${finSelMonths().includes(mo) ? '' : ' (hors de la période affichée)'}`);
 }
 // le bouton « Ajouter une dépense » du grand chiffre mène au formulaire
 function finFocusExtra() {
@@ -599,9 +620,14 @@ async function finExtraAdd(e) {
   if (!(a > 0)) { toast('Indiquez le montant (plus de 0 €)', 'err'); amt.focus(); return false; }
   const conf = finConf(), extras = (conf.extras || []).slice();
   if (extras.length >= FIN_EXTRA_MAX) { toast(`${FIN_EXTRA_MAX} dépenses ajoutées au maximum : supprimez les plus anciennes`, 'err'); return false; }
-  extras.push({ id: genId(), label, amount: a, month: finMonthSel || FIN.today().slice(0, 7), every: !!(ev && ev.checked) });
+  const moEl = document.getElementById('fdXMonth'), month = moEl && /^\d{4}-(0[1-9]|1[0-2])$/.test(moEl.value) ? moEl.value : finXFormMonth();
+  const every = !!(ev && ev.checked);
+  extras.push({ id: genId(), label, amount: a, month, every });
   lab.value = ''; amt.value = ''; if (ev) ev.checked = false;
-  await finSaveConf({ rules: conf.rules, own: conf.own, extras }, `« ${label} » ajouté : ${finMoney(a)} de moins dans « Il vous reste »`);
+  const here = finSelMonths().includes(month) || (every && finSelMonths().some(mo => mo >= month));
+  await finSaveConf({ rules: conf.rules, own: conf.own, extras }, here
+    ? `« ${label} » ajouté : ${finMoney(a)} de moins dans « Il vous reste »`
+    : `« ${label} » ajouté en ${FIN.monthLabel(month).toLowerCase()} (hors de la période affichée)`);
   const n = document.getElementById('fdXLabel'); if (n) n.focus({ preventScroll: true });
   return false;
 }
@@ -864,21 +890,24 @@ function finPersonGroups(m) {
 
 // « Ajoutées à la main » : les dépenses qu'on rajoute soi-même (espèces, achat pas encore passé…) ; elles se déduisent de « Il vous reste »
 function finExtraBlock(xs, N) {
-  const mo = finMonthSel || FIN.today().slice(0, 7);
-  const short = k => `${finMonthShort(k)} ${k.slice(2, 4)}`;
+  // les ajouts d'autres mois : une pastille par mois pour y aller
+  const om = Object.keys(xs.other || {}).sort();
+  const others = om.length ? `<div class="fd-xother"><span>Aussi sur d'autres mois :</span>${om.slice(0, 8).map(mo => `<button type="button" class="fd-mchip" onclick="finPickMonth('${mo}')" title="Aller à ${esc(FIN.monthLabel(mo).toLowerCase())}">${esc(finMonthShort(mo))} ${mo.slice(2, 4)} · ${xs.other[mo]}</button>`).join('')}${om.length > 8 ? `<small>+${om.length - 8}</small>` : ''}</div>` : '';
   const rows = xs.items.map(({ e, n, total }) => {
-    const sub = (e.every ? `chaque mois depuis ${short(e.month)}` : FIN.monthLabel(e.month).toLowerCase()) + (n > 1 ? ` · × ${n} = <span class="adam-money">${finMoney(total)}</span>` : '');
+    const sel = `<select class="fd-xmo" id="fdXmo-${esc(e.id)}" aria-label="Mois de ${esc(e.label)}" title="Changer le mois de cette dépense" onchange="finExtraMonth('${esc(e.id)}', this.value)">${finMonthOpts(e.month)}</select>`;
+    const sub = (e.every ? 'chaque mois depuis ' : '') + sel + (n > 1 ? `<span class="fd-xn"> · × ${n} = <span class="adam-money">${finMoney(total)}</span></span>` : '');
     return `<div class="fd-xrow"><span class="fd-name"><b title="${esc(e.label)}">${esc(e.label)}</b><small>${sub}</small></span>
       <label class="fd-xamt"><input class="fd-xin" id="fdXin-${esc(e.id)}" type="number" step="0.01" min="0" inputmode="decimal" value="${e.amount}" aria-label="Montant : ${esc(e.label)}" onchange="finExtraSet('${esc(e.id)}', this.value)"><span>€</span></label>
       <button type="button" class="act-btn act-del" onclick="finExtraDel('${esc(e.id)}')" title="Supprimer" aria-label="Supprimer ${esc(e.label)}">${svgIc('trash')}</button></div>`;
   }).join('');
   return `<div class="fd-xblock"><div class="fd-xhead"><span><i class="fd-dot extra"></i><b>Ajoutées à la main</b></span>${xs.total > 0 ? `<b class="adam-money fd-xtot">${finMoney(xs.total)}</b>` : ''}</div>
     <p class="fd-xnote">Une dépense pas encore sur vos comptes (espèces, achat à venir…) : déduite de « Il vous reste ».</p>${rows}
-    <form class="fd-xform" onsubmit="return finExtraAdd(event)"><input id="fdXLabel" type="text" maxlength="60" autocomplete="off" placeholder="Nom (coiffeur, cadeau…)" aria-label="Nom de la dépense">
+    <form class="fd-xform" onsubmit="return finExtraAdd(event)"><input id="fdXLabel" type="text" maxlength="60" autocomplete="off" placeholder="Nom (ex. coiffeur)" aria-label="Nom de la dépense">
       <input id="fdXAmt" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0,00 €" aria-label="Montant en euros">
+      <select id="fdXMonth" aria-label="Mois de la dépense" title="Le mois où cette dépense compte" onchange="finXMonthPick(this.value)">${finMonthOpts(finXFormMonth())}</select>
       <button type="submit" class="btn btn-sm btn-primary">${svgIc('plus')}Ajouter</button>
       <label class="fd-xevery"><input type="checkbox" id="fdXEvery"> Chaque mois</label>
-      <small class="fd-xhint">Comptée en <b>${esc(FIN.monthLabel(mo).toLowerCase())}</b>${N > 1 ? ' (dernier mois choisi)' : ''}${xs.items.some(x => x.e.every) ? '' : ' ; cochez « Chaque mois » pour la garder les mois suivants'}.</small></form></div>`;
+      <small class="fd-xhint">Elle compte dans le mois choisi${N > 1 ? ' (par défaut le dernier mois de la période)' : ''} ; avec « Chaque mois », aussi dans tous les suivants.</small></form>${others}</div>`;
 }
 
 function finSpendCard(m, I, F, xs) {
