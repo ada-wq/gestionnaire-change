@@ -254,8 +254,9 @@ function finConf() {
   let local = null;
   try { local = JSON.parse(adamRead('kanga_adam_fin') || 'null'); } catch (e) { /* illisible */ }
   const newer = local && local.updatedAt && (!server || !server.updatedAt || local.updatedAt > server.updatedAt);
-  // même version, mais le serveur (ancien code) n'a gardé qu'une partie des noms : l'appareil garde la liste complète
-  const clipped = local && server && local.updatedAt && local.updatedAt === server.updatedAt && (local.own || []).length > (server.own || []).length;
+  // même version, mais le serveur (ancien code) n'a gardé qu'une partie des noms ou des dépenses ajoutées : l'appareil garde la liste complète
+  const clipped = local && server && local.updatedAt && local.updatedAt === server.updatedAt &&
+    ((local.own || []).length > (server.own || []).length || (local.extras || []).length > (server.extras || []).length);
   if (newer || clipped) {
     if (newer && Date.now() - Date.parse(local.updatedAt) > 2 * 60 * 1000 && finResentAt !== local.updatedAt) {
       finResentAt = local.updatedAt;
@@ -267,15 +268,19 @@ function finConf() {
   return server || { rules: [], own: [] };
 }
 async function finSaveConf(conf, okMsg) {
-  const saved = { rules: conf.rules || [], own: conf.own || [], updatedAt: new Date().toISOString() };
+  // les dépenses ajoutées à la main restent telles quelles quand l'appelant ne parle que des lignes fixes et des noms
+  const extras = 'extras' in conf ? (conf.extras || []) : (finConf().extras || []);
+  const saved = { rules: conf.rules || [], own: conf.own || [], extras, updatedAt: new Date().toISOString() };
   adamStore('kanga_adam_fin', JSON.stringify(saved));          // gardé tout de suite sur l'appareil
+  finPaint();                                                  // l'écran suit sans attendre la réponse du serveur
   try {
     const res = await adamApi('/settings', { fin: saved });
     if (!res.banks) toast('Mettez à jour le code du serveur Cloudflare pour enregistrer ces lignes', 'err');
     else {
       if (adamData) adamData.settings = res.settings || adamData.settings;
-      const kept = (((res.settings || {}).fin || {}).own || []).length;
+      const sf = (res.settings || {}).fin || {}, kept = (sf.own || []).length;
       if (kept < saved.own.length) toast(`Le serveur Cloudflare ne garde que ${kept} nom${kept > 1 ? 's' : ''} sur ${saved.own.length} : mettez son code à jour (kanga-banques.js)`, 'err');
+      else if ((sf.extras || []).length < extras.length) toast('Le serveur Cloudflare n\'enregistre pas encore les dépenses ajoutées : mettez son code à jour (kanga-banques.js). Elles restent sur cet appareil.', 'err');
       else toast(okMsg, 'ok');
     }
   } catch (e) { if (e.message !== 'refusé') toast('Gardé sur cet appareil seulement : ' + e.message, 'err'); }
@@ -509,11 +514,22 @@ function finPeriodBar(sel) {
     chips.push(`<button type="button" class="fd-mchip" aria-pressed="${sel.includes(mo)}" onclick="finToggleMonth('${mo}')" title="${esc(FIN.monthLabel(mo))}">${esc(finMonthShort(mo))} ${mo.slice(2, 4)}</button>`);
   }
   const isPre = n => N === n && sel[N - 1] === cur && FIN.shift(cur, -(n - 1)) === sel[0] && finContiguous(sel);
-  const pre = [[1, 'Ce mois'], [3, '3 mois'], [6, '6 mois'], [12, '12 mois']]
-    .map(([n, l]) => `<button type="button" aria-pressed="${isPre(n)}" onclick="finPreset(${n})">${l}</button>`).join('');
-  return `<div class="fd-period"><div class="adam-seg fd-presets" role="group" aria-label="Périodes rapides">${pre}</div>
-    <div class="fd-chips" role="group" aria-label="Mois à additionner">${chips.join('')}</div></div>
-    <p class="fd-phint">${N > 1 ? `<b>${N} mois additionnés</b> : ${esc(finPeriodLabel(sel))}. ` : ''}Touchez plusieurs mois pour les additionner ; « Ce mois » revient au mois en cours.</p>`;
+  const pre = [[1, 'Ce mois'], [3, '3 mois'], [6, '6 mois'], [12, '12 mois']];
+  const preOn = pre.some(([n]) => isPre(n));
+  const custom = !preOn && (N > 1 || sel[0] !== cur);                  // une période choisie à la main (ou un autre mois)
+  const btns = pre.map(([n, l]) => `<button type="button" aria-pressed="${isPre(n)}" onclick="finPreset(${n})">${l}</button>`).join('');
+  // les 12 pastilles restent repliées : un bouton les ouvre
+  return `<div class="fd-period"><div class="adam-seg fd-presets" role="group" aria-label="Périodes rapides">${btns}</div>
+    <button type="button" class="fd-pick${custom || finPickOpen ? ' on' : ''}" data-custom="${custom ? 1 : 0}" aria-expanded="${finPickOpen}" aria-controls="fdPick" onclick="finTogglePick(this)">${custom && N > 1 ? esc(N + ' mois choisis') : 'Choisir les mois'}<span class="fd-caret" aria-hidden="true"></span></button></div>
+    <div class="fd-pickpanel" id="fdPick"${finPickOpen ? '' : ' hidden'}><div class="fd-chips" role="group" aria-label="Mois à additionner">${chips.join('')}</div>
+      <p class="fd-phint">Touchez plusieurs mois pour les additionner${N > 1 ? ` (${esc(finPeriodLabel(sel))})` : ''}. « Ce mois » revient au mois en cours.</p></div>`;
+}
+let finPickOpen = false;
+function finTogglePick(btn) {
+  finPickOpen = !finPickOpen;
+  const p = document.getElementById('fdPick');
+  if (p) p.hidden = !finPickOpen;
+  if (btn) { btn.setAttribute('aria-expanded', String(finPickOpen)); btn.classList.toggle('on', finPickOpen || btn.dataset.custom === '1'); }
 }
 
 function finPaintDash(m) {
@@ -523,56 +539,137 @@ function finPaintDash(m) {
   const ins = m.rules.filter(x => x.rule.kind === 'in'), outs = m.rules.filter(x => x.rule.kind === 'out');
   const sumExp = l => FIN.r2(l.reduce((s, x) => s + (x.rule.expected || 0), 0) * N);   // prévu par mois × nombre de mois
   const I = sumExp(ins), F = sumExp(outs), V = Math.max(0, m.varExp);
+  const xs = finExtrasFor(conf, sel), X = xs.total;                   // dépenses ajoutées à la main : déduites de « Il vous reste »
   const nav = `<div class="adam-seg fin-monthnav" role="group" aria-label="Période affichée"><button type="button" onclick="finMonth(-1)" aria-label="Mois précédent">‹</button><button type="button" class="lbl" onclick="finMonth(0)" title="Revenir au mois en cours">${esc(finPeriodLabel(sel))}</button><button type="button" onclick="finMonth(1)" aria-label="Mois suivant">›</button></div>`;
   const noAmt = m.rules.filter(x => !x.rule.expected).length;
-  let html = `<div class="fd-head"><div><h3>${N > 1 ? 'Ma période en un coup d\'œil' : 'Mon mois en un coup d\'œil'}</h3><p>Du salaire à ce qu'il reste, puis où part le reste. Les virements ne sont pas comptés : ils viennent après.</p></div>${nav}</div>` + finPeriodBar(sel);
+  let html = `<div class="fd-head"><div><h3>${N > 1 ? 'Ma période en un coup d\'œil' : 'Mon mois en un coup d\'œil'}</h3><p>Ce qu'il vous reste après vos charges et vos dépenses. Les virements ne sont pas comptés : ils viennent après.</p></div>${nav}</div>` + finPeriodBar(sel);
   const anySpend = Object.values(m.varCat).some(v => Math.abs(v) >= 0.005);
   const trf = finTransferCard(m, conf);
-  if (!m.rules.length && !anySpend && !trf) { el.innerHTML = html + '<div class="a-empty">Ajoutez vos entrées et sorties fixes plus bas : le tableau se remplit tout seul.</div>'; return; }
+  if (!m.rules.length && !anySpend && !trf && !X) { el.innerHTML = html + '<div class="a-empty">Ajoutez vos entrées et sorties fixes plus bas : le tableau se remplit tout seul.</div>'; return; }
   const binds = [];
   const W0 = (el.clientWidth || 760) - 38;
-  const pies = finBudgetDonut(m, I, F, V, binds) + finCatDonut(m, V, binds);
-  html += finFlowCard(m, I, F, V, ins) +
+  const pies = finBudgetDonut(m, I, F, V, X, binds) + finCatDonut(m, V, X, binds);
+  html += finFlowCard(m, I, F, V, X, xs.items.length, ins) +
     (noAmt ? `<p class="fd-note">${noAmt} ligne${noAmt > 1 ? 's' : ''} fixe${noAmt > 1 ? 's' : ''} sans montant : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.</p>` : '') +
     (pies ? `<div class="fd-cols">${pies}</div>` : '') +
-    finPaceCard(m, I, F, W0, binds) +
-    `<div class="fd-cols">${finFixedCard(m, outs, F)}${finSpendCard(m, I, F)}</div>` + trf;
+    finPaceCard(m, I, F, X, W0, binds) +
+    `<div class="fd-cols">${finFixedCard(m, outs, F)}${finSpendCard(m, I, F, xs)}</div>` + trf;
+  // ce qu'on était en train de saisir (nom, montant, case cochée, champ actif) survit au redessin
+  const keep = {};
+  ['fdXLabel', 'fdXAmt'].forEach(id => { const n = document.getElementById(id); if (n) keep[id] = n.value; });
+  const evOld = document.getElementById('fdXEvery'), evOn = !!(evOld && evOld.checked);
+  const ae = document.activeElement, focusId = ae && ae.id && el.contains(ae) ? ae.id : '';
   el.innerHTML = html;
+  Object.keys(keep).forEach(id => { const n = document.getElementById(id); if (n && keep[id] !== '') n.value = keep[id]; });
+  const evNew = document.getElementById('fdXEvery'); if (evNew && evOn) evNew.checked = true;
+  if (focusId) { const n = document.getElementById(focusId); if (n && document.activeElement !== n) n.focus({ preventScroll: true }); }
   finLastDW = el.clientWidth || 0;
   binds.forEach(f => f());
 }
 
-// 1) Les chiffres clés en équation, et une seule barre qui montre où va l'argent
-function finFlowCard(m, I, F, V, ins) {
-  if (!I && !F && !V) return '';
-  const hasIn = I > 0;
+// ── Dépenses ajoutées à la main (hors charges fixes) : elles se déduisent de « Il vous reste » ──
+// { id, label, amount, month: 'AAAA-MM', every: true = chaque mois à partir de ce mois }
+const FIN_EXTRA_MAX = 60;
+function finExtrasFor(conf, months) {
+  const items = [];
+  let total = 0;
+  (Array.isArray(conf.extras) ? conf.extras : []).forEach(e => {
+    const n = months.filter(mo => (e.every ? mo >= e.month : mo === e.month)).length;
+    if (!n || !(e.amount > 0)) return;
+    const t = FIN.r2(e.amount * n);
+    items.push({ e, n, total: t });
+    total = FIN.r2(total + t);
+  });
+  items.sort((a, b) => b.total - a.total);
+  return { items, total };
+}
+// le bouton « Ajouter une dépense » du grand chiffre mène au formulaire
+function finFocusExtra() {
+  const f = document.getElementById('fdXLabel');
+  if (!f) return;
+  f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  f.focus({ preventScroll: true });
+}
+async function finExtraAdd(e) {
+  e.preventDefault();
+  const lab = document.getElementById('fdXLabel'), amt = document.getElementById('fdXAmt'), ev = document.getElementById('fdXEvery');
+  const label = lab.value.trim().slice(0, 60);
+  if (!label) { toast('Donnez un nom à la dépense', 'err'); lab.focus(); return false; }
+  const a = finNum(amt.value);
+  if (!(a > 0)) { toast('Indiquez le montant (plus de 0 €)', 'err'); amt.focus(); return false; }
+  const conf = finConf(), extras = (conf.extras || []).slice();
+  if (extras.length >= FIN_EXTRA_MAX) { toast(`${FIN_EXTRA_MAX} dépenses ajoutées au maximum : supprimez les plus anciennes`, 'err'); return false; }
+  extras.push({ id: genId(), label, amount: a, month: finMonthSel || FIN.today().slice(0, 7), every: !!(ev && ev.checked) });
+  lab.value = ''; amt.value = ''; if (ev) ev.checked = false;
+  await finSaveConf({ rules: conf.rules, own: conf.own, extras }, `« ${label} » ajouté : ${finMoney(a)} de moins dans « Il vous reste »`);
+  const n = document.getElementById('fdXLabel'); if (n) n.focus({ preventScroll: true });
+  return false;
+}
+function finExtraSet(id, raw) {
+  const conf = finConf(), extras = (conf.extras || []).slice();
+  const i = extras.findIndex(x => x.id === id);
+  if (i < 0) return;
+  const v = finNum(raw);
+  if (!(v > 0)) { toast('Montant à 0 : utilisez la corbeille pour supprimer cette dépense', 'err'); finPaint(); return; }
+  if (v === extras[i].amount) return;
+  extras[i] = { ...extras[i], amount: v };
+  finSaveConf({ rules: conf.rules, own: conf.own, extras }, `« ${extras[i].label} » : ${finMoney(v)}`);
+}
+function finExtraDel(id) {
+  const conf = finConf(), x = (conf.extras || []).find(y => y.id === id);
+  if (!x || !confirm(`Supprimer « ${x.label} » (${finMoney(x.amount)}) ?`)) return;
+  finSaveConf({ rules: conf.rules, own: conf.own, extras: conf.extras.filter(y => y.id !== id) }, `« ${x.label} » supprimé`);
+}
+
+// 1) Le chiffre qui compte (ce qu'il vous reste), le détail ligne par ligne, et une seule barre qui montre où va l'argent
+//    X = dépenses ajoutées à la main, xn = leur nombre : elles se déduisent de « Il vous reste » comme les autres dépenses
+function finFlowCard(m, I, F, V, X, xn, ins) {
+  if (!I && !F && !V && !X) return '';
+  const hasIn = I > 0, N = m.N || 1, sel = m.months || [m.month], per = N > 1 ? 'sur la période' : 'ce mois';
   const room = hasIn ? Math.max(0, FIN.r2(I - F)) : 0;                 // ce qu'on peut dépenser après les charges fixes
-  const okV = hasIn ? Math.min(V, room) : V;                           // dépenses couvertes par les entrées
-  const overV = FIN.r2(V - okV);                                       // dépenses au-delà des entrées
-  const left = hasIn ? FIN.r2(I - F - V) : null;
-  const S = Math.max(hasIn ? I : 0, F + V, 1);
+  const okV = hasIn ? Math.min(V, room) : V;                           // dépenses lues couvertes par les entrées
+  const okX = hasIn ? Math.min(X, Math.max(0, FIN.r2(room - okV))) : X;   // ajouts couverts par les entrées
+  const over = FIN.r2(V + X - okV - okX);                              // dépenses au-delà des entrées
+  const left = hasIn ? FIN.r2(I - F - V - X) : null;
+  const tot = FIN.r2(F + V + X);
+  const S = Math.max(hasIn ? I : 0, tot, 1);
   const seg = (v, cls) => (v >= 0.005 ? `<i class="fd-seg ${cls}" style="flex:${(v / S * 1000).toFixed(2)} 1 0"></i>` : '');
-  const fig = (cls, lbl, val, sub, vcls, box) => `<div class="fd-fig${box ? ' fd-res' : ''}"><span class="fd-lbl"><i class="fd-dot ${cls}"></i>${lbl}</span><b class="adam-money ${vcls || ''}">${finMoney(val)}</b><small>${sub}</small></div>`;
-  const op = t => `<span class="fd-op" aria-hidden="true">${t}</span>`;
   const recv = FIN.r2(ins.reduce((s, x) => s + x.sum, 0));
-  const terms = [];                                                    // chiffres de l'équation (on saute ce qui n'existe pas)
-  const N = m.N || 1, per = N > 1 ? 'sur la période' : 'ce mois';
-  if (hasIn) terms.push(fig('in', 'Entrées fixes', I, `reçu ${per} : <span class="adam-money">${finMoney(recv)}</span>`));
-  if (F > 0) terms.push(fig('fix', 'Charges fixes', F, N > 1 ? `≈ <span class="adam-money">${finMoney(FIN.r2(F / N))}</span> par mois` : `≈ <span class="adam-money">${finMoney(FIN.r2(F * 12))}</span> par an`));
-  terms.push(fig('var', 'Autres dépenses', V, `${per}, hors charges fixes`));
-  let eq = terms.join(op(hasIn ? '−' : '+'));
-  if (hasIn) eq += op('=') + (left >= 0 ? fig('left', 'Il vous reste', left, `${finPct(left, I)} % des entrées`, 'val-pos', true)
-    : fig('over', 'Dépassement', left, 'dépensé au-delà des entrées', 'val-neg', true));
-  else if (terms.length > 1) eq += op('=') + fig('fix', 'Total dépensé', FIN.r2(F + V), 'charges fixes + autres', '', true);
-  const showMark = hasIn && F + V > I + 0.005;
+  const cur = FIN.today().slice(0, 7);
+  const recvTxt = recv >= I - 0.005 ? 'tout est reçu' : recv > 0.005 ? `déjà reçu : <span class="adam-money">${finMoney(recv)}</span>` : (sel[sel.length - 1] >= cur ? 'pas encore reçu' : 'rien reçu');
+  // le détail : ce qui entre, puis tout ce qui sort
+  const list = [];
+  if (hasIn) list.push(['in', 'Entrées fixes', `prévues · ${recvTxt}`, I]);
+  if (F > 0) list.push(['fix', 'Charges fixes', N > 1 ? `≈ <span class="adam-money">${finMoney(FIN.r2(F / N))}</span> par mois` : `≈ <span class="adam-money">${finMoney(FIN.r2(F * 12))}</span> par an`, F]);
+  list.push(['var', 'Autres dépenses', `lues sur vos comptes, hors charges fixes`, V]);
+  if (X > 0) list.push(['extra', 'Dépenses ajoutées', `${xn} ajout${xn > 1 ? 's' : ''} à la main`, X]);
+  const ledger = list.length > 1 ? `<div class="fd-ledger" role="list">${list.map(([cls, name, sub, val], i) => {
+    const sign = hasIn ? (cls === 'in' ? '+' : '−') : (i ? '+' : '');
+    return `<div class="fd-lrow" role="listitem"><span class="fd-lop" aria-hidden="true">${sign}</span><span class="fd-lname"><b><i class="fd-dot ${cls}"></i>${name}</b><small>${sub}</small></span><b class="adam-money fd-lval">${finMoney(val)}</b></div>`;
+  }).join('')}</div>` : '';
+  // le grand chiffre
+  let hl, hv, hcls = '', hmod = '', hsub;
+  if (hasIn) {
+    if (left >= 0) {
+      hl = 'Il vous reste'; hv = left; hcls = 'val-pos'; hsub = `${finPct(left, I)} % de vos entrées fixes`;
+      if (N === 1 && sel[0] === cur && left > 0.005) {                 // mois en cours : de quoi tenir jusqu'à la fin
+        const dim = new Date(Date.UTC(+cur.slice(0, 4), +cur.slice(5), 0)).getUTCDate(), days = dim - (+FIN.today().slice(8)) + 1;
+        if (days >= 1) hsub += ` · ≈ <span class="adam-money">${finMoney(FIN.r2(left / days))}</span> par jour jusqu'à la fin du mois`;
+      }
+    } else { hl = 'Dépassement'; hv = left; hcls = 'val-neg'; hmod = ' neg'; hsub = 'dépensé au-delà de vos entrées'; }
+  } else if (list.length > 1) { hl = 'Total dépensé'; hv = tot; hsub = 'charges fixes + autres dépenses'; }
+  else { hl = 'Autres dépenses'; hv = V; hsub = `${per}, hors charges fixes`; }
+  const hero = `<div class="fd-hero${hmod}"><span class="fd-hlbl">${hl}</span><b class="fd-hval adam-money ${hcls}">${finMoney(hv)}</b><span class="fd-hsub">${hsub}</span>` +
+    `<button type="button" class="btn btn-sm fd-hbtn" onclick="finFocusExtra()" title="Une dépense qui n'est pas (encore) sur vos comptes : elle se déduit de « Il vous reste »">${svgIc('plus')}Ajouter une dépense</button></div>`;
+  const showMark = hasIn && tot > I + 0.005;
   const markPct = hasIn ? I / S * 100 : 0;
   const mark = showMark ? `<span class="fd-mark ${markPct > 80 ? 'r' : markPct < 14 ? 'l' : ''}" style="left:${markPct.toFixed(2)}%"><em>Entrées</em></span>` : '';
-  const bar = `<div class="fd-barwrap"><div class="fd-bar" role="img" aria-label="Où va l'argent : charges fixes ${finMoney(F)}, autres dépenses ${finMoney(V)}${hasIn ? ', reste ' + finMoney(left) : ''}">${seg(F, 'fix')}${seg(okV, 'var')}${seg(overV, 'over')}${seg(hasIn ? Math.max(0, left) : 0, 'left')}</div>${mark}</div>`;
+  const bar = `<div class="fd-barwrap"><div class="fd-bar" role="img" aria-label="Où va l'argent : charges fixes ${finMoney(F)}, autres dépenses ${finMoney(V)}${X > 0 ? ', dépenses ajoutées ' + finMoney(X) : ''}${hasIn ? ', reste ' + finMoney(left) : ''}">${seg(F, 'fix')}${seg(okV, 'var')}${seg(okX, 'extra')}${seg(over, 'over')}${seg(hasIn ? Math.max(0, left) : 0, 'left')}</div>${mark}</div>`;
   let cap = '';
   if (hasIn) cap = room > 0
-    ? `Après les charges fixes, il reste <b class="adam-money">${finMoney(room)}</b> à dépenser ${per} : <b>${finPct(V, room)} %</b> déjà utilisé.`
+    ? `Après les charges fixes, il reste <b class="adam-money">${finMoney(room)}</b> à dépenser ${per} : <b>${finPct(V + X, room)} %</b> déjà utilisé${X > 0 ? ` (dont <b class="adam-money">${finMoney(X)}</b> ajoutés à la main)` : ''}.`
     : 'Les charges fixes prévues dépassent déjà les entrées prévues.';
-  return `<section class="fd-flow"><div class="fd-eq">${eq}</div>${bar}${cap ? `<p class="fd-cap">${cap}</p>` : ''}</section>`;
+  return `<section class="fd-flow"><div class="fd-fgrid${ledger ? '' : ' solo'}">${hero}${ledger}</div>${bar}${cap ? `<p class="fd-cap">${cap}</p>` : ''}</section>`;
 }
 
 // ── Camemberts (anneaux) : au plus 6 parts, chaque part nommée avec son montant et son pourcentage ──
@@ -603,29 +700,32 @@ function finDonut(id, slices, centerLbl, centerVal, centerCls, binds) {
       <div class="adam-tip adam-money" style="display:none"></div></div><ul class="fd-leg">${legend}</ul></div>`;
 }
 // camembert 1 : le budget du mois (charges fixes, autres dépenses, ce qu'il reste)
-function finBudgetDonut(m, I, F, V, binds) {
-  if (!F && !V) return '';
-  const hasIn = I > 0, left = hasIn ? FIN.r2(I - F - V) : 0;
+function finBudgetDonut(m, I, F, V, X, binds) {
+  if (!F && !V && !X) return '';
+  const hasIn = I > 0, left = hasIn ? FIN.r2(I - F - V - X) : 0;
   const slices = [{ label: 'Charges fixes', v: F, color: 'var(--v-fix)' }, { label: 'Autres dépenses', v: V, color: 'var(--v-var)' }];
+  if (X > 0) slices.push({ label: 'Ajoutées à la main', v: X, color: 'var(--v-xtra)' });
   if (hasIn && left > 0) slices.push({ label: 'Reste', v: left, color: 'var(--v-in)' });
-  const center = hasIn ? (left >= 0 ? ['Il reste', finMoney(left), 'val-pos'] : ['Dépassement', finMoney(left), 'val-neg']) : ['Total dépensé', finMoney(FIN.r2(F + V)), ''];
+  const center = hasIn ? (left >= 0 ? ['Il reste', finMoney(left), 'val-pos'] : ['Dépassement', finMoney(left), 'val-neg']) : ['Total dépensé', finMoney(FIN.r2(F + V + X)), ''];
   const body = finDonut('fdDonutBudget', slices, center[0], center[1], center[2], binds);
   return body ? `<section class="fd-card fd-pie"><div class="fd-card-head"><h4>${hasIn ? 'Où va mon salaire' : (m.N > 1 ? 'Mes dépenses sur la période' : 'Mes dépenses du mois')}</h4><small>${hasIn ? 'parts de vos entrées fixes' : 'charges fixes et autres'}</small></div>${body}</section>` : '';
 }
 // camembert 2 : les autres dépenses par catégorie (5 plus grosses, le reste regroupé)
-function finCatDonut(m, V, binds) {
+function finCatDonut(m, V, X, binds) {
   const cats = Object.entries(m.varCat).filter(([, v]) => v >= 0.005).sort((a, b) => b[1] - a[1]);
-  if (!cats.length) return '';
-  const top = cats.slice(0, 5).map(([c, v]) => ({ label: FIN.CATS[c].label, v, color: FIN.CATS[c].color }));
-  const rest = FIN.r2(cats.slice(5).reduce((s, [, v]) => s + v, 0));
+  if (!cats.length && !(X > 0)) return '';
+  const keep = X > 0 ? 4 : 5;                          // au plus 6 parts : les ajouts à la main prennent une place
+  const top = cats.slice(0, keep).map(([c, v]) => ({ label: FIN.CATS[c].label, v, color: FIN.CATS[c].color }));
+  const rest = FIN.r2(cats.slice(keep).reduce((s, [, v]) => s + v, 0));
   if (rest > 0) top.push({ label: 'Autres catégories', v: rest, color: '#c4cad4' });
-  const body = finDonut('fdDonutCats', top, 'Dépensé', finMoney(V), '', binds);
-  return body ? `<section class="fd-card fd-pie"><div class="fd-card-head"><h4>Autres dépenses par catégorie</h4><small>hors charges fixes et virements</small></div>${body}</section>` : '';
+  if (X > 0) top.push({ label: 'Ajoutées à la main', v: X, color: 'var(--v-xtra)' });
+  const body = finDonut('fdDonutCats', top, 'Dépensé', finMoney(FIN.r2(V + X)), '', binds);
+  return body ? `<section class="fd-card fd-pie"><div class="fd-card-head"><h4>Autres dépenses par catégorie</h4><small>hors charges fixes et virements${X > 0 ? ', ajouts à la main compris' : ''}</small></div>${body}</section>` : '';
 }
 
 // ── Rythme de la période : dépenses cumulées jour après jour, face à ce qu'il reste à dépenser ──
 // Un seul mois : un repère par jour. Plusieurs mois : les jours se suivent, un trait sépare les mois (au plus ~60 zones de survol).
-function finPaceCard(m, I, F, W0, binds) {
+function finPaceCard(m, I, F, X, W0, binds) {
   if (!(m.varExp > 0.005)) return '';
   const N = m.N || 1, months = m.months || [m.month];
   const t = FIN.today(), cur = t.slice(0, 7);
@@ -641,7 +741,7 @@ function finPaceCard(m, I, F, W0, binds) {
   m.rows.forEach(r => { if (FIN.CATS[r.cat].kind === 'out' && !r.rule) spent[r.d] = FIN.r2((spent[r.d] || 0) - r.a); });
   const cum = []; let s = 0;
   for (let i = 0; i < upto; i++) { s = FIN.r2(s + (spent[axis[i]] || 0)); cum.push(s); }
-  const room = I > 0 ? Math.max(0, FIN.r2(I - F)) : null;
+  const room = I > 0 ? Math.max(0, FIN.r2(I - F - X)) : null;   // les ajouts à la main sont déjà retirés de ce qu'il reste à dépenser
   const W = Math.max(280, Math.round(W0)), H = 230, L = 46, R = 14, T = 16, B = 28;
   const { y0, y1, step } = finNiceScale(Math.min(0, ...cum), Math.max(...cum, room || 0, 1));
   const y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
@@ -690,7 +790,7 @@ function finPaceCard(m, I, F, W0, binds) {
   const table = `<details class="adam-table"><summary>Voir jour par jour</summary><div class="table-scroll"><table class="fin-trend"><thead><tr><th>Jour</th><th>Dépensé ce jour</th><th>Cumul</th></tr></thead><tbody>` +
     cum.map((c, i) => (Math.abs(spent[axis[i]] || 0) >= 0.005 ? `<tr><td>${esc(wd(axis[i]))}</td><td class="adam-money">${finMoney(FIN.r2(spent[axis[i]]))}</td><td class="adam-money">${finMoney(c)}</td></tr>` : '')).join('') + '</tbody></table></div></details>';
   binds.push(() => finBindTip(document.getElementById('fdPace'), W, items));
-  return `<section class="fd-card fd-pace"><div class="fd-card-head"><h4><i class="fd-dot var"></i>${N > 1 ? 'Rythme de la période' : 'Rythme du mois'}</h4><small>dépenses cumulées hors charges fixes, jour après jour</small></div>
+  return `<section class="fd-card fd-pace"><div class="fd-card-head"><h4><i class="fd-dot var"></i>${N > 1 ? 'Rythme de la période' : 'Rythme du mois'}</h4><small>dépenses cumulées hors charges fixes, jour après jour${X > 0 && room !== null ? ' · ajouts à la main déjà retirés du reste' : ''}</small></div>
     <div class="fv-legend"><span><i class="fd-line"></i>Dépenses cumulées</span>${room !== null ? '<span><i class="fd-line dash"></i>Reste à dépenser</span>' : ''}${cross >= 0 ? '<span><i class="dot" style="background:var(--v-neg)"></i>Dépassé</span>' : ''}</div>
     <div class="adam-chart" id="fdPace"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="a-svg fv-svg" role="group" aria-label="Dépenses cumulées ${N > 1 ? 'de la période' : 'du mois'}">
       ${finGridSvg(y, y0, y1, step, L, W, R)}${seps}${budget}${todayMark}<path d="${area}" class="fd-area"/><path d="${line}" class="fd-curve"/>${crossMark}${hits}${xl}</svg>
@@ -762,10 +862,30 @@ function finPersonGroups(m) {
   return finGroups(list).filter(g => g.k !== '—' && byKey.get(g.k).every(finLooksPerson));
 }
 
-function finSpendCard(m, I, F) {
+// « Ajoutées à la main » : les dépenses qu'on rajoute soi-même (espèces, achat pas encore passé…) ; elles se déduisent de « Il vous reste »
+function finExtraBlock(xs, N) {
+  const mo = finMonthSel || FIN.today().slice(0, 7);
+  const short = k => `${finMonthShort(k)} ${k.slice(2, 4)}`;
+  const rows = xs.items.map(({ e, n, total }) => {
+    const sub = (e.every ? `chaque mois depuis ${short(e.month)}` : FIN.monthLabel(e.month).toLowerCase()) + (n > 1 ? ` · × ${n} = <span class="adam-money">${finMoney(total)}</span>` : '');
+    return `<div class="fd-xrow"><span class="fd-name"><b title="${esc(e.label)}">${esc(e.label)}</b><small>${sub}</small></span>
+      <label class="fd-xamt"><input class="fd-xin" id="fdXin-${esc(e.id)}" type="number" step="0.01" min="0" inputmode="decimal" value="${e.amount}" aria-label="Montant : ${esc(e.label)}" onchange="finExtraSet('${esc(e.id)}', this.value)"><span>€</span></label>
+      <button type="button" class="act-btn act-del" onclick="finExtraDel('${esc(e.id)}')" title="Supprimer" aria-label="Supprimer ${esc(e.label)}">${svgIc('trash')}</button></div>`;
+  }).join('');
+  return `<div class="fd-xblock"><div class="fd-xhead"><span><i class="fd-dot extra"></i><b>Ajoutées à la main</b></span>${xs.total > 0 ? `<b class="adam-money fd-xtot">${finMoney(xs.total)}</b>` : ''}</div>
+    <p class="fd-xnote">Une dépense pas encore sur vos comptes (espèces, achat à venir…) : déduite de « Il vous reste ».</p>${rows}
+    <form class="fd-xform" onsubmit="return finExtraAdd(event)"><input id="fdXLabel" type="text" maxlength="60" autocomplete="off" placeholder="Nom (coiffeur, cadeau…)" aria-label="Nom de la dépense">
+      <input id="fdXAmt" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0,00 €" aria-label="Montant en euros">
+      <button type="submit" class="btn btn-sm btn-primary">${svgIc('plus')}Ajouter</button>
+      <label class="fd-xevery"><input type="checkbox" id="fdXEvery"> Chaque mois</label>
+      <small class="fd-xhint">Comptée en <b>${esc(FIN.monthLabel(mo).toLowerCase())}</b>${N > 1 ? ' (dernier mois choisi)' : ''}${xs.items.some(x => x.e.every) ? '' : ' ; cochez « Chaque mois » pour la garder les mois suivants'}.</small></form></div>`;
+}
+
+function finSpendCard(m, I, F, xs) {
   const cats = Object.entries(m.varCat).filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[1] - a[1]);
-  const head = `<div class="fd-card-head"><h4><i class="fd-dot var"></i>Où part le reste</h4><span><b class="adam-money">${finMoney(m.varExp)}</b> <small>hors charges fixes</small></span></div>`;
-  if (!cats.length) return `<section class="fd-card fd-spend">${head}<div class="a-empty">Aucune dépense hors charges fixes lue pour ${m.N > 1 ? 'cette période' : 'ce mois'}.</div></section>`;
+  const xb = finExtraBlock(xs, m.N || 1);
+  const head = `<div class="fd-card-head"><h4><i class="fd-dot var"></i>Où part le reste</h4><span><b class="adam-money">${finMoney(FIN.r2(m.varExp + xs.total))}</b> <small>hors charges fixes</small></span></div>`;
+  if (!cats.length) return `<section class="fd-card fd-spend">${head}${xb}<div class="a-empty">Aucune dépense hors charges fixes lue sur vos comptes pour ${m.N > 1 ? 'cette période' : 'ce mois'}.</div></section>`;
   const room = I > 0 && I - F > 0 ? FIN.r2(I - F) : null;
   const denom = room !== null ? room : m.varExp, denomLbl = room !== null ? 'du reste' : 'des dépenses';
   const max = Math.max(...cats.map(([, v]) => v), 1);
@@ -786,7 +906,7 @@ function finSpendCard(m, I, F) {
   const pg = finPersonGroups(m);
   const sugg = pg.length ? `<div class="fd-sugg"><div><b>${pg.length} nom${pg.length > 1 ? 's' : ''} ressemble${pg.length > 1 ? 'nt' : ''} à des personnes</b> (<span class="adam-money">${finMoney(FIN.r2(pg.reduce((s, g) => s + g.sum, 0)))}</span>) : <span class="fd-sn">${esc(pg.slice(0, 5).map(g => FIN.titleCase(g.k)).join(', '))}${pg.length > 5 ? '…' : ''}</span>. Des virements ou des envois ?</div>
       <button type="button" class="btn btn-sm" onclick="finExcludePersons()">Les passer en virements</button></div>` : '';
-  return `<section class="fd-card fd-spend">${head}${sugg}${rows}</section>`;
+  return `<section class="fd-card fd-spend">${head}${xb}${sugg}${rows}</section>`;
 }
 
 // 4) Après le budget : les virements et envois, qui ne comptent ni dans les entrées ni dans les dépenses

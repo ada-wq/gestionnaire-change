@@ -94,6 +94,14 @@ export default {
               day: Math.min(31, Math.max(0, Math.round(Number(r.day) || 0)))
             })).filter(r => r.label && r.kw.length),
             own: (Array.isArray(f.own) ? f.own : []).slice(0, 100).map(k => String(k).trim().slice(0, 40)).filter(Boolean),
+            // dépenses ajoutées à la main (hors charges fixes) : déduites de « Il vous reste »
+            extras: (Array.isArray(f.extras) ? f.extras : []).slice(0, 60).map(x => ({
+              id: String((x && x.id) || crypto.randomUUID()).slice(0, 40),
+              label: String((x && x.label) || '').trim().slice(0, 60),
+              amount: Math.min(10000000, Math.max(0, Math.round((Number(x && x.amount) || 0) * 100) / 100)),
+              month: /^\d{4}-(0[1-9]|1[0-2])$/.test(String(x && x.month)) ? String(x.month) : '',
+              every: !!(x && x.every === true)
+            })).filter(x => x.label && x.amount > 0 && x.month),
             updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : new Date().toISOString()
           };
         }
