@@ -93,7 +93,7 @@ export default {
               expected: Math.max(0, Math.round((Number(r.expected) || 0) * 100) / 100),
               day: Math.min(31, Math.max(0, Math.round(Number(r.day) || 0)))
             })).filter(r => r.label && r.kw.length),
-            own: (Array.isArray(f.own) ? f.own : []).slice(0, 10).map(k => String(k).trim().slice(0, 40)).filter(Boolean),
+            own: (Array.isArray(f.own) ? f.own : []).slice(0, 100).map(k => String(k).trim().slice(0, 40)).filter(Boolean),
             updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : new Date().toISOString()
           };
         }

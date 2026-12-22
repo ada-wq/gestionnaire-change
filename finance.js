@@ -67,7 +67,8 @@ const FIN = (() => {
     ['sante',     '',   ['PHARMACIE', 'DOCTOLIB', 'MUTUELLE', 'ALAN', 'CPAM', 'DENTISTE', 'OPTIQUE', 'OPTICIEN', 'LABORATOIRE', 'HOPITAL', 'MEDECIN', 'KINE', 'CABINET MEDICAL', 'HARMONIE']],
     ['frais',     '',   ['COTISATION', 'COMMISSION', 'TENUE DE COMPTE', 'FRAIS', 'AGIOS', 'INTERETS', 'ABONNEMENT BANCAIRE', 'SOBRIO', 'REJET']],
     // en dernier : tout virement non reconnu (entre mes comptes, envoyé ou reçu d'une autre personne) est exclu des totaux
-    ['virement',  '',   ['VIR', 'VIREMENT', 'VIR INST', 'DEPOT ESPECES', 'VERSEMENT ESPECES', 'REMISE ESPECES', 'DEPOT', 'WISE', 'TRANSFERWISE', 'REVOLUT', 'WESTERN UNION', 'MONEYGRAM', 'REMITLY', 'WORLDREMIT']]
+    ['virement',  '',   ['VIR', 'VIREMENT', 'VIR INST', 'DEPOT ESPECES', 'VERSEMENT ESPECES', 'REMISE ESPECES', 'DEPOT', 'WISE', 'TRANSFERWISE', 'REVOLUT', 'WESTERN UNION', 'MONEYGRAM', 'REMITLY', 'WORLDREMIT',
+      'TRANSFER', 'TRANSFERT', 'MONEY TRANSFER', 'SENT MONEY', 'MONEY SENT', 'ENVOI D ARGENT', 'ENVOI ARGENT', 'SEPA CREDIT TRANSFER', 'INSTANT TRANSFER', 'OUTGOING TRANSFER', 'INCOMING TRANSFER']]
   ];
   const DICT = DICT_SRC.map(([cat, only, kws]) => ({ cat, only, kws: kws.map(compile).filter(Boolean) }));
 
@@ -158,6 +159,36 @@ const FIN = (() => {
     };
   }
 
+  // plusieurs mois additionnés (le mois en cours par défaut, ou la sélection d'Adam) : mêmes champs que summarize
+  // + months (liste triée) et N ; chaque ligne fixe garde son prévu par mois, son état devient « Payé 2/3 mois »
+  function summarizeMany(rows, months, ctx) {
+    const ms = [...new Set(months)].sort();
+    if (ms.length <= 1) return { ...summarize(rows, ms[0] || today().slice(0, 7), ctx), months: ms.length ? ms : [today().slice(0, 7)], N: 1 };
+    const per = ms.map(mo => summarize(rows, mo, ctx));
+    const add = key => {
+      const o = {};
+      per.forEach(p => Object.entries(p[key]).forEach(([k, v]) => { o[k] = (o[k] || 0) + v; }));
+      Object.keys(o).forEach(k => { o[k] = r2(o[k]); });
+      return o;
+    };
+    const tot = key => r2(per.reduce((s, p) => s + p[key], 0));
+    const rules = ctx.rules.map((rule, i) => {
+      const parts = per.map(p => p.rules[i]);
+      const seen = parts.filter(x => x.n > 0).length, missing = parts.filter(x => x.status.k === 'miss' || x.status.k === 'late').length;
+      const done = rule.kind === 'in' ? 'Reçu' : 'Payé';
+      const status = seen === ms.length ? { k: 'ok', t: `${done} ${seen}/${ms.length} mois` }
+        : seen ? { k: missing ? 'late' : 'wait', t: `${done} ${seen}/${ms.length} mois` }
+        : { k: missing ? 'late' : 'wait', t: missing ? 'Pas vu' : 'À venir' };
+      return { rule, sum: r2(parts.reduce((s, x) => s + x.sum, 0)), n: parts.reduce((s, x) => s + x.n, 0), seen, status };
+    });
+    return {
+      month: ms[ms.length - 1], months: ms, N: ms.length, rows: per.flatMap(p => p.rows),
+      byCat: add('byCat'), varCat: add('varCat'), rules,
+      varExp: tot('varExp'), fixExp: tot('fixExp'), inc: tot('inc'), exp: tot('exp'), rest: tot('rest'),
+      trfIn: tot('trfIn'), trfOut: tot('trfOut'), fixedPaid: tot('fixedPaid'), fixedExpected: tot('fixedExpected')
+    };
+  }
+
   // ── Détection des opérations qui reviennent chaque mois (à proposer comme lignes fixes) ──
   const STOP = new Set(['PRLV', 'PRELEVEMENT', 'SEPA', 'CARTE', 'CB', 'VIR', 'VIREMENT', 'PAIEMENT', 'PAR', 'DE', 'DU', 'DES', 'LE', 'LA', 'LES', 'ET', 'EN',
     'AU', 'AUX', 'ECH', 'REF', 'REFERENCE', 'MANDAT', 'NUM', 'NO', 'FACTURE', 'FACT', 'COMPTE', 'DATE', 'INST', 'RECU', 'EMIS', 'MOTIF', 'ID', 'IDENTIFIANT', 'CREANCIER']);
@@ -194,7 +225,7 @@ const FIN = (() => {
     return out.sort((a, b) => b.months - a.months || b.median - a.median).slice(0, 8);
   }
 
-  return { CATS, norm, compile, hit, makeCtx, classify, summarize, ruleStatus, recKey, recurring, shift: monthShift, monthLabel, titleCase, today, setToday, r2 };
+  return { CATS, norm, compile, hit, makeCtx, classify, summarize, summarizeMany, ruleStatus, recKey, recurring, shift: monthShift, monthLabel, titleCase, today, setToday, r2 };
 })();
 
 // ── Écran ──
@@ -203,11 +234,18 @@ let finTx = [];             // opérations en euros, toutes banques confondues
 let finForeign = 0;         // opérations dans une autre devise (non comptées)
 let finTxVer = 0, finRowsKey = '', finRowsMemo = [];
 let finMonthSel = '', finCat = '', finEditId = null, finLoading = false, finLoadedAt = 0, finAutoAt = 0, finMsg = '', finShown = [], finResentAt = '';
+// recherche dans toutes les opérations : filtres (le texte tapé reste dans le champ)
+const FIN_PAGE = 60;
+let finType = '', finPeriodSel = '', finSortSel = 'd', finLimit = FIN_PAGE;
+let finLastDW = 0;          // largeur du tableau du mois au dernier dessin (pour redessiner si la fenêtre change)
+let finMonthsSel = [];      // mois additionnés (triés) ; vide = le seul mois finMonthSel, qui est toujours le dernier de la liste
 
 function finClear() {
   finAcc = []; finTx = []; finForeign = 0; finTxVer++; finRowsKey = ''; finRowsMemo = [];
-  finLoadedAt = 0; finMsg = ''; finCat = ''; finEditId = null; finShown = [];
-  ['finNotice', 'finKpis', 'finSpend', 'finFixInList', 'finFixOutList', 'finFixInTotal', 'finFixOutTotal', 'finTotals', 'finSuggest', 'finTrend', 'finTxList', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+  finLoadedAt = 0; finMsg = ''; finCat = ''; finEditId = null; finShown = []; finMonthsSel = [];
+  finType = ''; finPeriodSel = ''; finSortSel = 'd'; finLimit = FIN_PAGE;
+  const q = document.getElementById('finSearch'); if (q) q.value = '';
+  ['finNotice', 'finKpis', 'finDash', 'finFixInList', 'finFixOutList', 'finFixInTotal', 'finFixOutTotal', 'finSuggest', 'finTrend', 'finTxList', 'finSearchSum', 'finCover'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
 }
 
 // Règles d'Adam : la version la plus récente l'emporte (le stockage du serveur peut être en retard d'une minute)
@@ -215,8 +253,11 @@ function finConf() {
   const server = (((adamData || {}).settings || {}).fin) || null;
   let local = null;
   try { local = JSON.parse(adamRead('kanga_adam_fin') || 'null'); } catch (e) { /* illisible */ }
-  if (local && local.updatedAt && (!server || !server.updatedAt || local.updatedAt > server.updatedAt)) {
-    if (Date.now() - Date.parse(local.updatedAt) > 2 * 60 * 1000 && finResentAt !== local.updatedAt) {
+  const newer = local && local.updatedAt && (!server || !server.updatedAt || local.updatedAt > server.updatedAt);
+  // même version, mais le serveur (ancien code) n'a gardé qu'une partie des noms : l'appareil garde la liste complète
+  const clipped = local && server && local.updatedAt && local.updatedAt === server.updatedAt && (local.own || []).length > (server.own || []).length;
+  if (newer || clipped) {
+    if (newer && Date.now() - Date.parse(local.updatedAt) > 2 * 60 * 1000 && finResentAt !== local.updatedAt) {
       finResentAt = local.updatedAt;
       adamApi('/settings', { fin: local }).catch(() => {});   // le serveur ne l'a toujours pas : on la lui renvoie
     }
@@ -231,7 +272,12 @@ async function finSaveConf(conf, okMsg) {
   try {
     const res = await adamApi('/settings', { fin: saved });
     if (!res.banks) toast('Mettez à jour le code du serveur Cloudflare pour enregistrer ces lignes', 'err');
-    else { if (adamData) adamData.settings = res.settings || adamData.settings; toast(okMsg, 'ok'); }
+    else {
+      if (adamData) adamData.settings = res.settings || adamData.settings;
+      const kept = (((res.settings || {}).fin || {}).own || []).length;
+      if (kept < saved.own.length) toast(`Le serveur Cloudflare ne garde que ${kept} nom${kept > 1 ? 's' : ''} sur ${saved.own.length} : mettez son code à jour (kanga-banques.js)`, 'err');
+      else toast(okMsg, 'ok');
+    }
   } catch (e) { if (e.message !== 'refusé') toast('Gardé sur cet appareil seulement : ' + e.message, 'err'); }
   finPaint();
 }
@@ -303,15 +349,38 @@ function finRowsFor(ctx, conf) {
   }
   return finRowsMemo;
 }
-function finMonth(delta) {
-  finMonthSel = delta === 0 ? FIN.today().slice(0, 7) : FIN.shift(finMonthSel || FIN.today().slice(0, 7), delta);
+// ── Période : le mois en cours par défaut ; on peut en choisir plusieurs pour les additionner ──
+function finSelMonths() {
+  const s = finMonthsSel;
+  return s.length && s[s.length - 1] === finMonthSel ? s : [finMonthSel || FIN.today().slice(0, 7)];
+}
+function finSetMonths(list) {
+  finMonthsSel = [...new Set(list)].sort();
+  finMonthSel = finMonthsSel[finMonthsSel.length - 1];
   finPaint();
 }
-function finSetCat(c) {
-  finCat = finCat === c ? '' : c;
-  const box = document.getElementById('finTxBox');
-  box.open = !!finCat; finPaintTx();
-  if (finCat) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+// ‹ › font glisser toute la période d'un mois ; le libellé revient au seul mois en cours
+function finMonth(delta) {
+  if (delta === 0) finSetMonths([FIN.today().slice(0, 7)]);
+  else finSetMonths(finSelMonths().map(mo => FIN.shift(mo, delta)));
+}
+function finToggleMonth(mo) {
+  const s = finSelMonths().slice(), i = s.indexOf(mo);
+  if (i >= 0) { if (s.length === 1) return; s.splice(i, 1); } else s.push(mo);
+  finSetMonths(s);
+}
+// les n derniers mois, jusqu'au mois en cours
+function finPreset(n) {
+  const cur = FIN.today().slice(0, 7);
+  finSetMonths(Array.from({ length: n }, (_, i) => FIN.shift(cur, -(n - 1 - i))));
+}
+const finContiguous = s => s.every((mo, i) => i === 0 || FIN.shift(s[i - 1], 1) === mo);
+// « Décembre 2026 », « Octobre – Décembre 2026 » (de suite), « 3 mois choisis » (séparés)
+function finPeriodLabel(s) {
+  if (s.length === 1) return FIN.monthLabel(s[0]);
+  if (!finContiguous(s)) return `${s.length} mois choisis`;
+  const f = FIN.monthLabel(s[0]).split(' '), l = FIN.monthLabel(s[s.length - 1]);
+  return `${f[0]}${f[1] !== l.split(' ')[1] ? ' ' + f[1] : ''} – ${l}`;
 }
 function finAgo(iso) { return iso ? adamAgo(iso) : 'jamais'; }
 const finMoney = v => fmtEuro(v);
@@ -326,25 +395,27 @@ function finPaint() {
   if (!root || !adamOpen) return;
   const conf = finConf(), ctx = FIN.makeCtx(conf), rows = finRowsFor(ctx, conf);
   if (!finMonthSel) finMonthSel = FIN.today().slice(0, 7);
-  document.getElementById('finMonthLbl').textContent = FIN.monthLabel(finMonthSel);
-  const m = FIN.summarize(rows, finMonthSel, ctx);
+  const sel = finSelMonths();
+  document.getElementById('finMonthLbl').textContent = finPeriodLabel(sel);
+  const m = FIN.summarize(rows, finMonthSel, ctx);          // le dernier mois choisi : état des lignes fixes
+  const M = FIN.summarizeMany(rows, sel, ctx);              // tous les mois choisis, additionnés : chiffres et tableau
 
   finPaintNotice(rows);
-  // chiffres du mois
+  // chiffres de la période (un seul mois par défaut)
   const tile = (label, v, sub, cls) => `<div class="aa-kpi"><span>${label}</span><b class="adam-money ${cls || ''}">${finMoney(v)}</b><small>${sub || '&nbsp;'}</small></div>`;
-  const sal = (m.byCat.salaire || 0) + (m.byCat.aide || 0);
-  const rate = m.inc > 0 ? Math.round(m.rest / m.inc * 100) : null;
+  const sal = (M.byCat.salaire || 0) + (M.byCat.aide || 0);
+  const rate = M.inc > 0 ? Math.round(M.rest / M.inc * 100) : null;
   document.getElementById('finKpis').innerHTML =
-    tile('Entrées', m.inc, `dont salaire et aides ${finMoney(sal)}`, 'val-pos') +
-    tile('Dépenses', m.exp, `dont fixes ${finMoney(m.fixedPaid)}`) +
-    tile('Reste du mois', m.rest, rate === null ? 'aucune entrée vue' : `${rate} % des entrées`, m.rest < 0 ? 'val-neg' : 'val-pos') +
-    tile('Fixes par mois', m.fixedExpected, m.fixedExpected ? `${finMoney(m.fixedPaid)} déjà payés` : 'ajoutez vos lignes fixes');
+    tile('Entrées', M.inc, `dont salaire et aides ${finMoney(sal)}`, 'val-pos') +
+    tile('Dépenses', M.exp, `dont fixes ${finMoney(M.fixedPaid)}`) +
+    tile(M.N > 1 ? 'Reste de la période' : 'Reste du mois', M.rest, rate === null ? 'aucune entrée vue' : `${rate} % des entrées`, M.rest < 0 ? 'val-neg' : 'val-pos') +
+    tile(M.N > 1 ? 'Fixes sur la période' : 'Fixes par mois', M.fixedExpected, M.fixedExpected ? `${finMoney(M.fixedPaid)} déjà payés` : 'ajoutez vos lignes fixes');
 
+  finPaintDash(M);
   finPaintFixed(m);
-  finPaintSpend(m);
   finPaintSuggest(rows);
   finPaintTrend(rows, ctx);
-  finPaintTx(m);
+  finPaintTx();
   finPaintCover();
   const ownEl = document.getElementById('finOwn');
   if (ownEl && document.activeElement !== ownEl) ownEl.value = (conf.own || []).join(', ');
@@ -405,62 +476,342 @@ function finPaintFixed(m) {
   document.getElementById('finFixInTotal').innerHTML = head(ins, ins.length);
   document.getElementById('finFixOutTotal').innerHTML = head(outs, outs.length);
   const mo = document.getElementById('finFixMonth');
-  if (mo) mo.textContent = `Statut affiché : ${FIN.monthLabel(finMonthSel)} (changez de mois dans « Mes finances »).`;
-  document.getElementById('finTotals').innerHTML = finFixBars(m, ins, outs);
+  if (mo) mo.textContent = `Statut affiché : ${FIN.monthLabel(finMonthSel)} ` + (finSelMonths().length > 1 ? '(le dernier mois de la période choisie).' : '(changez de mois dans le tableau en haut).');
 }
 
-// Trois barres simples : entrées fixes, charges fixes, ce qu'il reste après les charges fixes (montants prévus des lignes)
-function finFixBars(m, ins, outs) {
-  if (!ins.length && !outs.length) return '';
-  const sumExp = list => FIN.r2(list.reduce((s, x) => s + (x.rule.expected || 0), 0));
-  const sumAct = list => FIN.r2(list.reduce((s, x) => s + x.sum, 0));
-  const inc = sumExp(ins), out = sumExp(outs), left = FIN.r2(inc - out);
-  const max = Math.max(inc, out, Math.abs(left), 1);
-  const row = (label, sub, v, col, cls) => `<div class="fin-brow"><span class="fin-bname">${label}<small>${sub}</small></span>
-    <span class="fin-track big"><i style="width:${(Math.abs(v) < 0.005 ? 0 : Math.max(1.5, Math.abs(v) / max * 100)).toFixed(1)}%;background:${col}"></i></span><b class="adam-money ${cls || ''}">${finMoney(v)}</b></div>`;
-  const noAmt = m.rules.filter(x => !x.rule.expected).length;
-  return `<div class="fin-bars">` +
-    (ins.length ? row('Entrées fixes', `reçu ce mois : ${finMoney(sumAct(ins))}`, inc, 'var(--v-in)') : '') +
-    (outs.length ? row('Charges fixes', `≈ ${finMoney(FIN.r2(out * 12))} par an · payé ce mois : ${finMoney(sumAct(outs))}`, out, 'var(--v-fix)') : '') +
-    (ins.length && outs.length ? row('Reste après charges fixes', 'entrées − charges fixes', left, left < 0 ? 'var(--v-neg)' : 'var(--v-in)', left < 0 ? 'val-neg' : 'val-pos') : '') +
-    (noAmt ? `<p class="fin-tot-note">${noAmt} ligne${noAmt > 1 ? 's' : ''} sans montant : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.</p>` : '') + `</div>`;
-}
-
-// Où part le reste : dépenses du mois hors charges fixes, par catégorie, avec le détail des opérations de chaque catégorie
+// ── Tableau du mois (en haut de la section des lignes fixes) ──
+// Entrées fixes − charges fixes − autres dépenses = reste, puis le détail de chaque poste. Couleurs : voir les variables --v-*.
 const finOpenCats = new Set();
 function finToggleCat(el) { if (el.open) finOpenCats.add(el.dataset.c); else finOpenCats.delete(el.dataset.c); }
-function finPaintSpend(m) {
-  const el = document.getElementById('finSpend');
-  if (!el) return;
-  const sumExp = k => FIN.r2(m.rules.filter(x => x.rule.kind === k).reduce((s, x) => s + (x.rule.expected || 0), 0));
-  const plannedIn = sumExp('in'), plannedOut = sumExp('out');
-  const base = plannedIn > 0 ? FIN.r2(plannedIn - plannedOut) : null;   // ce qu'on peut dépenser après les charges fixes
-  const spent = m.varExp;
-  const cats = Object.entries(m.varCat).filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[1] - a[1]);
-  const nav = `<div class="adam-seg fin-monthnav" role="group" aria-label="Mois affiché"><button type="button" onclick="finMonth(-1)" aria-label="Mois précédent">‹</button><button type="button" class="lbl" onclick="finMonth(0)" title="Revenir au mois en cours">${esc(FIN.monthLabel(finMonthSel))}</button><button type="button" onclick="finMonth(1)" aria-label="Mois suivant">›</button></div>`;
-  let html = `<div class="fin-spend-head"><div class="fin-sub">Où part le reste <small>dépenses du mois hors charges fixes</small></div>${nav}</div>`;
-  if (!cats.length) { el.innerHTML = html + '<div class="a-empty">Aucune dépense hors charges fixes lue pour ce mois.</div>'; return; }
-  if (base !== null) {
-    const pct = base > 0 ? spent / base * 100 : 100, over = spent > base;
-    html += `<div class="fin-meter"><div class="fin-meter-top"><span>Reste après charges fixes : <b class="adam-money">${finMoney(base)}</b></span>
-        <span>${over ? 'Dépassé de' : 'Il reste'} <b class="adam-money ${over ? 'val-neg' : 'val-pos'}">${finMoney(Math.abs(FIN.r2(base - spent)))}</b></span></div>
-      <div class="fin-meter-bar" role="img" aria-label="${finMoney(spent)} dépensés sur ${finMoney(base)}"><i style="width:${Math.min(100, pct).toFixed(1)}%;background:${over ? 'var(--v-neg)' : 'var(--v-var)'}"></i></div>
-      <small><span class="adam-money">${finMoney(spent)}</span> déjà dépensés hors charges fixes (${Math.round(pct)} %)</small></div>`;
+const finDM = d => `${d.slice(8)}/${d.slice(5, 7)}`;
+const finPct = (v, base) => (base > 0 ? Math.round(v / base * 100) : 0);
+const finStCls = { ok: 'ok', diff: 'diff', late: 'late', miss: 'late', wait: 'wait' };
+
+// opérations d'une catégorie regroupées par nom (Carrefour, Amazon…), les plus lourdes d'abord
+function finGroups(list) {
+  const g = new Map();
+  list.forEach(r => {
+    const k = FIN.recKey(r.n) || FIN.norm(r.n) || '—';
+    const e = g.get(k) || g.set(k, { k, n: 0, sum: 0, last: '' }).get(k);
+    e.n++; e.sum = FIN.r2(e.sum - r.a); if (r.d > e.last) e.last = r.d;
+  });
+  return [...g.values()].sort((a, b) => b.sum - a.sum);
+}
+
+// choix des mois : raccourcis (ce mois, 3, 6, 12 mois) et une pastille par mois pour en additionner plusieurs
+function finPeriodBar(sel) {
+  const cur = FIN.today().slice(0, 7), N = sel.length;
+  const end = sel[N - 1] > cur ? sel[N - 1] : cur;
+  let first = FIN.shift(end, -11);
+  if (sel[0] < first) first = sel[0];
+  const chips = [];
+  for (let mo = first; mo <= end && chips.length < 48; mo = FIN.shift(mo, 1)) {
+    chips.push(`<button type="button" class="fd-mchip" aria-pressed="${sel.includes(mo)}" onclick="finToggleMonth('${mo}')" title="${esc(FIN.monthLabel(mo))}">${esc(finMonthShort(mo))} ${mo.slice(2, 4)}</button>`);
   }
-  const max = Math.max(...cats.map(([, v]) => v), 1);
-  const denom = base !== null && base > 0 ? base : spent, denomLbl = base !== null && base > 0 ? 'du reste' : 'des dépenses';
-  html += cats.map(([c, v]) => {
-    const list = m.rows.filter(r => r.cat === c && !r.rule).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
-    return `<details class="fin-sp" data-c="${c}" ontoggle="finToggleCat(this)"${finOpenCats.has(c) ? ' open' : ''}>
-      <summary><span class="fin-sp-name">${esc(FIN.CATS[c].label)}<small>${list.length} opération${list.length > 1 ? 's' : ''}</small></span>
-        <span class="fin-track"><i style="width:${Math.max(2, v / max * 100).toFixed(1)}%"></i></span>
-        <b class="adam-money">${finMoney(v)}</b><small>${denom > 0 ? Math.round(v / denom * 100) : 0} % ${denomLbl}</small></summary>
-      <div class="fin-sp-list">${list.slice(0, 40).map(r => `<div class="fin-sp-tx"><span class="fin-sp-d">${r.d.slice(8)}/${r.d.slice(5, 7)}</span><span class="fin-sp-n" title="${esc(r.n)}">${esc(r.n) || '—'}<small>${esc(r.acc)}</small></span><b class="adam-money">${finMoney(-r.a)}</b></div>`).join('')}
-        ${list.length > 40 ? `<div class="hint">${list.length - 40} autres opérations : voir « Opérations du mois » plus bas.</div>` : ''}</div></details>`;
-  }).join('');
-  if (m.trfIn || m.trfOut) html += `<div class="fin-trf">Virements et dépôts exclus : <b class="adam-money">+${finMoney(m.trfIn)}</b> / <b class="adam-money">−${finMoney(m.trfOut)}</b>
-      <a href="#" onclick="finSetCat('virement');return false">voir</a></div>`;
+  const isPre = n => N === n && sel[N - 1] === cur && FIN.shift(cur, -(n - 1)) === sel[0] && finContiguous(sel);
+  const pre = [[1, 'Ce mois'], [3, '3 mois'], [6, '6 mois'], [12, '12 mois']]
+    .map(([n, l]) => `<button type="button" aria-pressed="${isPre(n)}" onclick="finPreset(${n})">${l}</button>`).join('');
+  return `<div class="fd-period"><div class="adam-seg fd-presets" role="group" aria-label="Périodes rapides">${pre}</div>
+    <div class="fd-chips" role="group" aria-label="Mois à additionner">${chips.join('')}</div></div>
+    <p class="fd-phint">${N > 1 ? `<b>${N} mois additionnés</b> : ${esc(finPeriodLabel(sel))}. ` : ''}Touchez plusieurs mois pour les additionner ; « Ce mois » revient au mois en cours.</p>`;
+}
+
+function finPaintDash(m) {
+  const el = document.getElementById('finDash');
+  if (!el) return;
+  const conf = finConf(), N = m.N || 1, sel = m.months || [m.month];
+  const ins = m.rules.filter(x => x.rule.kind === 'in'), outs = m.rules.filter(x => x.rule.kind === 'out');
+  const sumExp = l => FIN.r2(l.reduce((s, x) => s + (x.rule.expected || 0), 0) * N);   // prévu par mois × nombre de mois
+  const I = sumExp(ins), F = sumExp(outs), V = Math.max(0, m.varExp);
+  const nav = `<div class="adam-seg fin-monthnav" role="group" aria-label="Période affichée"><button type="button" onclick="finMonth(-1)" aria-label="Mois précédent">‹</button><button type="button" class="lbl" onclick="finMonth(0)" title="Revenir au mois en cours">${esc(finPeriodLabel(sel))}</button><button type="button" onclick="finMonth(1)" aria-label="Mois suivant">›</button></div>`;
+  const noAmt = m.rules.filter(x => !x.rule.expected).length;
+  let html = `<div class="fd-head"><div><h3>${N > 1 ? 'Ma période en un coup d\'œil' : 'Mon mois en un coup d\'œil'}</h3><p>Du salaire à ce qu'il reste, puis où part le reste. Les virements ne sont pas comptés : ils viennent après.</p></div>${nav}</div>` + finPeriodBar(sel);
+  const anySpend = Object.values(m.varCat).some(v => Math.abs(v) >= 0.005);
+  const trf = finTransferCard(m, conf);
+  if (!m.rules.length && !anySpend && !trf) { el.innerHTML = html + '<div class="a-empty">Ajoutez vos entrées et sorties fixes plus bas : le tableau se remplit tout seul.</div>'; return; }
+  const binds = [];
+  const W0 = (el.clientWidth || 760) - 38;
+  const pies = finBudgetDonut(m, I, F, V, binds) + finCatDonut(m, V, binds);
+  html += finFlowCard(m, I, F, V, ins) +
+    (noAmt ? `<p class="fd-note">${noAmt} ligne${noAmt > 1 ? 's' : ''} fixe${noAmt > 1 ? 's' : ''} sans montant : non comptée${noAmt > 1 ? 's' : ''} dans ces totaux.</p>` : '') +
+    (pies ? `<div class="fd-cols">${pies}</div>` : '') +
+    finPaceCard(m, I, F, W0, binds) +
+    `<div class="fd-cols">${finFixedCard(m, outs, F)}${finSpendCard(m, I, F)}</div>` + trf;
   el.innerHTML = html;
+  finLastDW = el.clientWidth || 0;
+  binds.forEach(f => f());
+}
+
+// 1) Les chiffres clés en équation, et une seule barre qui montre où va l'argent
+function finFlowCard(m, I, F, V, ins) {
+  if (!I && !F && !V) return '';
+  const hasIn = I > 0;
+  const room = hasIn ? Math.max(0, FIN.r2(I - F)) : 0;                 // ce qu'on peut dépenser après les charges fixes
+  const okV = hasIn ? Math.min(V, room) : V;                           // dépenses couvertes par les entrées
+  const overV = FIN.r2(V - okV);                                       // dépenses au-delà des entrées
+  const left = hasIn ? FIN.r2(I - F - V) : null;
+  const S = Math.max(hasIn ? I : 0, F + V, 1);
+  const seg = (v, cls) => (v >= 0.005 ? `<i class="fd-seg ${cls}" style="flex:${(v / S * 1000).toFixed(2)} 1 0"></i>` : '');
+  const fig = (cls, lbl, val, sub, vcls, box) => `<div class="fd-fig${box ? ' fd-res' : ''}"><span class="fd-lbl"><i class="fd-dot ${cls}"></i>${lbl}</span><b class="adam-money ${vcls || ''}">${finMoney(val)}</b><small>${sub}</small></div>`;
+  const op = t => `<span class="fd-op" aria-hidden="true">${t}</span>`;
+  const recv = FIN.r2(ins.reduce((s, x) => s + x.sum, 0));
+  const terms = [];                                                    // chiffres de l'équation (on saute ce qui n'existe pas)
+  const N = m.N || 1, per = N > 1 ? 'sur la période' : 'ce mois';
+  if (hasIn) terms.push(fig('in', 'Entrées fixes', I, `reçu ${per} : <span class="adam-money">${finMoney(recv)}</span>`));
+  if (F > 0) terms.push(fig('fix', 'Charges fixes', F, N > 1 ? `≈ <span class="adam-money">${finMoney(FIN.r2(F / N))}</span> par mois` : `≈ <span class="adam-money">${finMoney(FIN.r2(F * 12))}</span> par an`));
+  terms.push(fig('var', 'Autres dépenses', V, `${per}, hors charges fixes`));
+  let eq = terms.join(op(hasIn ? '−' : '+'));
+  if (hasIn) eq += op('=') + (left >= 0 ? fig('left', 'Il vous reste', left, `${finPct(left, I)} % des entrées`, 'val-pos', true)
+    : fig('over', 'Dépassement', left, 'dépensé au-delà des entrées', 'val-neg', true));
+  else if (terms.length > 1) eq += op('=') + fig('fix', 'Total dépensé', FIN.r2(F + V), 'charges fixes + autres', '', true);
+  const showMark = hasIn && F + V > I + 0.005;
+  const markPct = hasIn ? I / S * 100 : 0;
+  const mark = showMark ? `<span class="fd-mark ${markPct > 80 ? 'r' : markPct < 14 ? 'l' : ''}" style="left:${markPct.toFixed(2)}%"><em>Entrées</em></span>` : '';
+  const bar = `<div class="fd-barwrap"><div class="fd-bar" role="img" aria-label="Où va l'argent : charges fixes ${finMoney(F)}, autres dépenses ${finMoney(V)}${hasIn ? ', reste ' + finMoney(left) : ''}">${seg(F, 'fix')}${seg(okV, 'var')}${seg(overV, 'over')}${seg(hasIn ? Math.max(0, left) : 0, 'left')}</div>${mark}</div>`;
+  let cap = '';
+  if (hasIn) cap = room > 0
+    ? `Après les charges fixes, il reste <b class="adam-money">${finMoney(room)}</b> à dépenser ${per} : <b>${finPct(V, room)} %</b> déjà utilisé.`
+    : 'Les charges fixes prévues dépassent déjà les entrées prévues.';
+  return `<section class="fd-flow"><div class="fd-eq">${eq}</div>${bar}${cap ? `<p class="fd-cap">${cap}</p>` : ''}</section>`;
+}
+
+// ── Camemberts (anneaux) : au plus 6 parts, chaque part nommée avec son montant et son pourcentage ──
+function finDonut(id, slices, centerLbl, centerVal, centerCls, binds) {
+  const S = 196, c = S / 2, r = 76, th = 26, gap = 0.028;
+  const list = slices.filter(s => s.v > 0.004);
+  const tot = list.reduce((s, x) => s + x.v, 0);
+  if (!list.length || tot <= 0) return '';
+  const pt = (ang, rad) => [c + rad * Math.cos(ang), c + rad * Math.sin(ang)];
+  let a = -Math.PI / 2, g = '';
+  const items = [];
+  list.forEach(sl => {
+    const sweep = sl.v / tot * 2 * Math.PI, a0 = a, a1 = a + sweep, mid = (a0 + a1) / 2, tp = pt(mid, r + th / 2);
+    a = a1;
+    items.push({ x: tp[0], y: tp[1] - th / 2, html: `<small>${esc(sl.label)}</small><b>${finMoney(sl.v)}</b><small>${finPct(sl.v, tot)} % du total</small>` });
+    let d;
+    if (sl.v / tot > 0.9995) d = `M${c - r},${c}A${r},${r} 0 1 1 ${c + r},${c}A${r},${r} 0 1 1 ${c - r},${c}`;
+    else {
+      const e = sweep > gap * 3 ? gap / 2 : 0, p0 = pt(a0 + e, r), p1 = pt(a1 - e, r);
+      d = `M${p0[0].toFixed(2)},${p0[1].toFixed(2)}A${r},${r} 0 ${sweep - 2 * e > Math.PI ? 1 : 0} 1 ${p1[0].toFixed(2)},${p1[1].toFixed(2)}`;
+    }
+    g += `<g class="fv-hit" tabindex="0" role="img" aria-label="${esc(sl.label)} : ${finMoney(sl.v)}, ${finPct(sl.v, tot)} %"><path class="fv-mark" d="${d}" fill="none" stroke="${sl.color}" stroke-width="${th}"/></g>`;
+  });
+  const legend = list.map(sl => `<li><i class="fd-dot" style="background:${sl.color}"></i><span>${esc(sl.label)}</span><b class="adam-money">${finMoney(sl.v)}</b><small>${finPct(sl.v, tot)} %</small></li>`).join('');
+  binds.push(() => finBindTip(document.getElementById(id), S, items));
+  return `<div class="fd-dwrap"><div class="adam-chart fd-donut" id="${id}"><svg width="${S}" height="${S}" viewBox="0 0 ${S} ${S}" class="a-svg" role="group" aria-label="${esc(centerLbl)} ${esc(centerVal)}">${g}
+      <text x="${c}" y="${c - 1}" text-anchor="middle" class="fd-dc-v ${centerCls || ''}" style="font-size:${centerVal.length <= 8 ? 20 : centerVal.length <= 10 ? 18 : centerVal.length <= 12 ? 16 : 14}px">${esc(centerVal)}</text><text x="${c}" y="${c + 17}" text-anchor="middle" class="fd-dc-l">${esc(centerLbl)}</text></svg>
+      <div class="adam-tip adam-money" style="display:none"></div></div><ul class="fd-leg">${legend}</ul></div>`;
+}
+// camembert 1 : le budget du mois (charges fixes, autres dépenses, ce qu'il reste)
+function finBudgetDonut(m, I, F, V, binds) {
+  if (!F && !V) return '';
+  const hasIn = I > 0, left = hasIn ? FIN.r2(I - F - V) : 0;
+  const slices = [{ label: 'Charges fixes', v: F, color: 'var(--v-fix)' }, { label: 'Autres dépenses', v: V, color: 'var(--v-var)' }];
+  if (hasIn && left > 0) slices.push({ label: 'Reste', v: left, color: 'var(--v-in)' });
+  const center = hasIn ? (left >= 0 ? ['Il reste', finMoney(left), 'val-pos'] : ['Dépassement', finMoney(left), 'val-neg']) : ['Total dépensé', finMoney(FIN.r2(F + V)), ''];
+  const body = finDonut('fdDonutBudget', slices, center[0], center[1], center[2], binds);
+  return body ? `<section class="fd-card fd-pie"><div class="fd-card-head"><h4>${hasIn ? 'Où va mon salaire' : (m.N > 1 ? 'Mes dépenses sur la période' : 'Mes dépenses du mois')}</h4><small>${hasIn ? 'parts de vos entrées fixes' : 'charges fixes et autres'}</small></div>${body}</section>` : '';
+}
+// camembert 2 : les autres dépenses par catégorie (5 plus grosses, le reste regroupé)
+function finCatDonut(m, V, binds) {
+  const cats = Object.entries(m.varCat).filter(([, v]) => v >= 0.005).sort((a, b) => b[1] - a[1]);
+  if (!cats.length) return '';
+  const top = cats.slice(0, 5).map(([c, v]) => ({ label: FIN.CATS[c].label, v, color: FIN.CATS[c].color }));
+  const rest = FIN.r2(cats.slice(5).reduce((s, [, v]) => s + v, 0));
+  if (rest > 0) top.push({ label: 'Autres catégories', v: rest, color: '#c4cad4' });
+  const body = finDonut('fdDonutCats', top, 'Dépensé', finMoney(V), '', binds);
+  return body ? `<section class="fd-card fd-pie"><div class="fd-card-head"><h4>Autres dépenses par catégorie</h4><small>hors charges fixes et virements</small></div>${body}</section>` : '';
+}
+
+// ── Rythme de la période : dépenses cumulées jour après jour, face à ce qu'il reste à dépenser ──
+// Un seul mois : un repère par jour. Plusieurs mois : les jours se suivent, un trait sépare les mois (au plus ~60 zones de survol).
+function finPaceCard(m, I, F, W0, binds) {
+  if (!(m.varExp > 0.005)) return '';
+  const N = m.N || 1, months = m.months || [m.month];
+  const t = FIN.today(), cur = t.slice(0, 7);
+  const axis = [], starts = [];                       // tous les jours des mois choisis, jusqu'au mois en cours
+  months.filter(mo => mo <= cur).forEach(mo => {
+    const [yr, mn] = mo.split('-').map(Number), dim = new Date(Date.UTC(yr, mn, 0)).getUTCDate();
+    starts.push({ i: axis.length, mo });
+    for (let d = 1; d <= dim; d++) axis.push(mo + '-' + String(d).padStart(2, '0'));
+  });
+  const D = axis.length, upto = axis.filter(d => d <= t).length;
+  if (!upto) return '';
+  const spent = {};
+  m.rows.forEach(r => { if (FIN.CATS[r.cat].kind === 'out' && !r.rule) spent[r.d] = FIN.r2((spent[r.d] || 0) - r.a); });
+  const cum = []; let s = 0;
+  for (let i = 0; i < upto; i++) { s = FIN.r2(s + (spent[axis[i]] || 0)); cum.push(s); }
+  const room = I > 0 ? Math.max(0, FIN.r2(I - F)) : null;
+  const W = Math.max(280, Math.round(W0)), H = 230, L = 46, R = 14, T = 16, B = 28;
+  const { y0, y1, step } = finNiceScale(Math.min(0, ...cum), Math.max(...cum, room || 0, 1));
+  const y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const slot = (W - L - R) / D, x = i => L + (i + 0.5) * slot;
+  let line = '';
+  for (let i = 0; i < upto; i++) line += (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(cum[i]).toFixed(1);
+  const area = `${line}L${x(upto - 1).toFixed(1)},${y(0).toFixed(1)}L${x(0).toFixed(1)},${y(0).toFixed(1)}Z`;
+  const cross = room !== null ? cum.findIndex(v => v > room + 0.005) : -1;
+  const dt = d => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8)));
+  const wd = d => dt(d).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', ...(N > 1 ? { year: 'numeric' } : {}), timeZone: 'UTC' });
+  const sd = d => dt(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const items = [];
+  let hits = '';
+  const grp = Math.ceil(upto / 62);                    // jours regroupés dans une zone de survol
+  for (let a = 0; a < upto; a += grp) {
+    const b = Math.min(a + grp, upto) - 1;
+    let sp = 0; for (let i = a; i <= b; i++) sp += spent[axis[i]] || 0;
+    const name = grp === 1 ? wd(axis[a]) : `${sd(axis[a])} – ${sd(axis[b])}`;
+    items.push({ x: x((a + b) / 2), y: y(cum[b]), html: `<small>${esc(name)}</small><b>${finMoney(cum[b])}</b><small>${grp === 1 ? 'dépensé ce jour' : 'dépensé sur ces jours'} : <span>${finMoney(FIN.r2(sp))}</span></small>` });
+    hits += `<g class="fv-hit" tabindex="0" role="img" aria-label="${esc(name)} : ${finMoney(cum[b])} cumulés"><rect class="fd-slot" x="${(x(a) - slot / 2).toFixed(1)}" y="${T}" width="${((b - a + 1) * slot).toFixed(1)}" height="${H - T - B}"/></g>`;
+  }
+  let xl = '', seps = '';
+  if (N === 1) {                                       // un mois : les jours 1, 5, 10…
+    const dim = D;
+    xl = [1, 5, 10, 15, 20, 25, dim].filter((d, i, a) => a.indexOf(d) === i && (d === dim ? dim - 25 >= 3 || dim < 25 : true))
+      .map(d => `<text x="${x(d - 1).toFixed(1)}" y="${H - 8}" text-anchor="middle" class="a-axis">${d}</text>`).join('');
+  } else {                                             // plusieurs mois : le nom du mois au début de chaque mois
+    let lastX = -99;
+    starts.forEach((st, k) => {
+      const px = x(st.i) + (k === 0 ? 0 : -slot / 2);
+      if (k) seps += `<line x1="${px.toFixed(1)}" x2="${px.toFixed(1)}" y1="${T}" y2="${y(0).toFixed(1)}" class="fd-msep"/>`;
+      const mid = px + slot * (starts[k + 1] ? starts[k + 1].i - st.i : D - st.i) / 2;
+      if (mid - lastX >= 38) { xl += `<text x="${mid.toFixed(1)}" y="${H - 8}" text-anchor="middle" class="a-axis">${esc(finMonthShort(st.mo))}</text>`; lastX = mid; }
+    });
+  }
+  const budget = room !== null ? `<line x1="${L}" x2="${W - R}" y1="${y(room).toFixed(1)}" y2="${y(room).toFixed(1)}" class="fd-budget"/><text x="${W - R}" y="${(y(room) - 6).toFixed(1)}" text-anchor="end" class="fd-bl">Reste à dépenser : ${aShort(room)} €</text>` : '';
+  const todayMark = upto < D ? `<line x1="${x(upto - 1).toFixed(1)}" x2="${x(upto - 1).toFixed(1)}" y1="${T}" y2="${y(0).toFixed(1)}" class="fd-today"/>` : '';
+  const crossMark = cross >= 0 ? `<circle cx="${x(cross).toFixed(1)}" cy="${y(cum[cross]).toFixed(1)}" r="5" fill="var(--v-neg)" stroke="var(--surface-solid)" stroke-width="2"/>` : '';
+  let cap = '';
+  if (cross >= 0) cap = `Vous avez dépassé le reste à dépenser le <b>${finDM(axis[cross])}</b>.`;
+  else if (upto < D && upto >= 5) {
+    const rate = FIN.r2(cum[upto - 1] / upto), proj = FIN.r2(cum[upto - 1] / upto * D);
+    cap = `À ce rythme (<b class="adam-money">${finMoney(rate)}</b> par jour), ${N > 1 ? 'la période' : 'le mois'} finira à environ <b class="adam-money">${finMoney(proj)}</b> de dépenses` +
+      (room !== null ? (proj > room ? ` : <b class="val-neg">plus que le reste à dépenser</b>.` : ' : dans votre reste à dépenser.') : '.');
+  }
+  const table = `<details class="adam-table"><summary>Voir jour par jour</summary><div class="table-scroll"><table class="fin-trend"><thead><tr><th>Jour</th><th>Dépensé ce jour</th><th>Cumul</th></tr></thead><tbody>` +
+    cum.map((c, i) => (Math.abs(spent[axis[i]] || 0) >= 0.005 ? `<tr><td>${esc(wd(axis[i]))}</td><td class="adam-money">${finMoney(FIN.r2(spent[axis[i]]))}</td><td class="adam-money">${finMoney(c)}</td></tr>` : '')).join('') + '</tbody></table></div></details>';
+  binds.push(() => finBindTip(document.getElementById('fdPace'), W, items));
+  return `<section class="fd-card fd-pace"><div class="fd-card-head"><h4><i class="fd-dot var"></i>${N > 1 ? 'Rythme de la période' : 'Rythme du mois'}</h4><small>dépenses cumulées hors charges fixes, jour après jour</small></div>
+    <div class="fv-legend"><span><i class="fd-line"></i>Dépenses cumulées</span>${room !== null ? '<span><i class="fd-line dash"></i>Reste à dépenser</span>' : ''}${cross >= 0 ? '<span><i class="dot" style="background:var(--v-neg)"></i>Dépassé</span>' : ''}</div>
+    <div class="adam-chart" id="fdPace"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="a-svg fv-svg" role="group" aria-label="Dépenses cumulées ${N > 1 ? 'de la période' : 'du mois'}">
+      ${finGridSvg(y, y0, y1, step, L, W, R)}${seps}${budget}${todayMark}<path d="${area}" class="fd-area"/><path d="${line}" class="fd-curve"/>${crossMark}${hits}${xl}</svg>
+      <div class="adam-tip adam-money" style="display:none"></div></div>${cap ? `<p class="fd-cap">${cap}</p>` : ''}${table}</section>`;
+}
+
+// 2) Chaque charge fixe, de la plus lourde à la plus légère, avec son état (du mois, ou « Payé 2/3 mois » sur plusieurs mois)
+function finFixedCard(m, outs, F) {
+  if (!outs.length) return '';
+  const N = m.N || 1;
+  const lines = outs.slice().sort((a, b) => (b.rule.expected || 0) - (a.rule.expected || 0));
+  const max = Math.max(...lines.map(x => (x.rule.expected || 0) * N), 1);
+  const rows = lines.map(x => {
+    const r = x.rule, st = x.status, exp = FIN.r2((r.expected || 0) * N);
+    const last = x.n ? m.rows.reduce((a, t) => (t.rule === r.id && t.d > a ? t.d : a), '') : '';
+    const note = N > 1 ? (x.n ? `${st.t} · dernier le ${finDM(last)}` : st.t)
+      : x.n ? `Payé le ${finDM(last)}${x.n > 1 ? ' (×' + x.n + ')' : ''}${st.k === 'diff' ? ' · ' + st.t : ''}` : st.t;
+    return `<div class="fd-row"><span class="fd-name"><b>${esc(r.label)}</b><small class="fd-st ${finStCls[st.k] || 'wait'}">${esc(note)}</small></span>
+      <span class="fin-track"><i style="width:${exp ? Math.max(2, exp / max * 100).toFixed(1) : 0}%;background:var(--v-fix)"></i></span>
+      <b class="adam-money fd-val">${exp ? finMoney(exp) : '—'}</b></div>`;
+  }).join('');
+  return `<section class="fd-card fd-fixed"><div class="fd-card-head"><h4><i class="fd-dot fix"></i>Charges fixes</h4><span><b class="adam-money">${finMoney(F)}</b> <small>${N > 1 ? 'sur la période' : 'par mois'}</small></span></div>${rows}</section>`;
+}
+
+// 3) Où part le reste : dépenses hors charges fixes par catégorie ; une catégorie se déplie en noms (Carrefour, Amazon…)
+//    Un nom qui n'est pas une dépense (un virement, un envoi) se retire d'un clic : « exclure ».
+const FIN_OWN_MAX = 100;
+const finPersonRe = /^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’.-]+(?: [A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’.-]+){1,3}$/;
+const finNotPersonRe = /^(CARTE|CB|PRLV|PRELEVEMENT|PAIEMENT|ACHAT|RETRAIT|FACTURE|ECHEANCE|SEPA|COTISATION|PAYPAL|ABONNEMENT)\b/i;
+const finLooksPerson = r => { const cp = String(r.n || '').split('|')[0].trim(); return finPersonRe.test(cp) && !/\d/.test(cp) && !finNotPersonRe.test(cp); };
+const finKey = r => FIN.recKey(r.n) || FIN.norm(r.n) || '';
+// mot du relevé qui retrouve toutes les opérations d'un nom (sinon son premier mot, sinon rien)
+function finKwFor(rows, key) {
+  const ops = rows.filter(r => !r.rule && finKey(r) === key);
+  const ok = k => !!k && ops.length > 0 && ops.every(r => FIN.hit(FIN.norm(r.n), FIN.compile(k)));
+  if (ok(key)) return key;
+  const w = key.split(' ')[0];
+  return ok(w) ? w : '';
+}
+async function finAddOwn(keys, msg) {
+  const conf = finConf(), own = (conf.own || []).slice();
+  let n = 0;
+  keys.forEach(k => { if (k && own.length < FIN_OWN_MAX && !own.some(o => FIN.norm(o) === FIN.norm(k))) { own.push(String(k).slice(0, 40)); n++; } });
+  if (!n) { toast(own.length >= FIN_OWN_MAX ? `${FIN_OWN_MAX} noms au maximum` : 'Déjà exclu', 'err'); return; }
+  await finSaveConf({ rules: conf.rules, own }, msg(n));
+}
+function finExcludeGroup(key) {
+  const conf = finConf(), ctx = FIN.makeCtx(conf), kw = finKwFor(finRowsFor(ctx, conf), key);
+  if (!kw) { toast('Nom trop irrégulier : ajoutez-le à la main dans « Réglages détaillés »', 'err'); return; }
+  finAddOwn([kw], () => `« ${FIN.titleCase(kw)} » passe en virements : il ne compte plus dans les dépenses`);
+}
+function finExcludePersons() {
+  const conf = finConf(), ctx = FIN.makeCtx(conf), rows = finRowsFor(ctx, conf), m = FIN.summarizeMany(rows, finSelMonths(), ctx);
+  const keys = finPersonGroups(m).map(g => finKwFor(rows, g.k)).filter(Boolean);
+  if (!keys.length) { toast('Aucun nom à passer en virements', 'err'); return; }
+  finAddOwn(keys, n => `${n} nom${n > 1 ? 's' : ''} passé${n > 1 ? 's' : ''} en virements`);
+}
+function finIncludeName(i) {
+  const conf = finConf(), own = (conf.own || []).slice();
+  if (i < 0 || i >= own.length) return;
+  const [k] = own.splice(i, 1);
+  finSaveConf({ rules: conf.rules, own }, `« ${FIN.titleCase(FIN.norm(k))} » compte de nouveau`);
+}
+// noms de la catégorie « Autres dépenses » qui ressemblent à des personnes (probablement des virements)
+function finPersonGroups(m) {
+  const list = m.rows.filter(r => r.cat === 'autre' && !r.rule);
+  const byKey = new Map();
+  list.forEach(r => { const k = finKey(r); (byKey.get(k) || byKey.set(k, []).get(k)).push(r); });
+  return finGroups(list).filter(g => g.k !== '—' && byKey.get(g.k).every(finLooksPerson));
+}
+
+function finSpendCard(m, I, F) {
+  const cats = Object.entries(m.varCat).filter(([, v]) => Math.abs(v) >= 0.005).sort((a, b) => b[1] - a[1]);
+  const head = `<div class="fd-card-head"><h4><i class="fd-dot var"></i>Où part le reste</h4><span><b class="adam-money">${finMoney(m.varExp)}</b> <small>hors charges fixes</small></span></div>`;
+  if (!cats.length) return `<section class="fd-card fd-spend">${head}<div class="a-empty">Aucune dépense hors charges fixes lue pour ${m.N > 1 ? 'cette période' : 'ce mois'}.</div></section>`;
+  const room = I > 0 && I - F > 0 ? FIN.r2(I - F) : null;
+  const denom = room !== null ? room : m.varExp, denomLbl = room !== null ? 'du reste' : 'des dépenses';
+  const max = Math.max(...cats.map(([, v]) => v), 1);
+  const rows = cats.map(([c, v]) => {
+    const list = m.rows.filter(r => r.cat === c && !r.rule);
+    const groups = finGroups(list);
+    const body = groups.slice(0, 12).map(g => `<div class="fd-grp"><span class="fd-gl" title="${esc(g.k)}">${esc(FIN.titleCase(g.k).slice(0, 40))}<small>${g.n} opération${g.n > 1 ? 's' : ''} · dernière le ${finDM(g.last)}</small></span>
+        <b class="adam-money">${finMoney(g.sum)}</b>
+        <span class="fd-acts"><a href="#" class="fd-go" data-q="${esc(g.k)}" onclick="finSearchFor(this.dataset.q);return false" title="Toutes les opérations de ce nom, tous les mois">voir</a>
+        <a href="#" class="fd-go fd-ex" data-q="${esc(g.k)}" onclick="finExcludeGroup(this.dataset.q);return false" title="Ce n'est pas une dépense (virement, envoi) : ne plus le compter">exclure</a></span></div>`).join('');
+    const more = groups.length > 12 ? `<div class="fd-more">${groups.length - 12} autres noms · <a href="#" data-c="${c}" onclick="finSearchFor('', { cat: this.dataset.c, period: finSelMonths().join(',') });return false">voir les ${list.length} opérations</a></div>` : '';
+    return `<details class="fin-sp" data-c="${c}" ontoggle="finToggleCat(this)"${finOpenCats.has(c) ? ' open' : ''}>
+      <summary><span class="fd-name"><b>${esc(FIN.CATS[c].label)}</b><small>${list.length} opération${list.length > 1 ? 's' : ''}</small></span>
+        <span class="fin-track"><i style="width:${Math.max(2, v / max * 100).toFixed(1)}%"></i></span>
+        <span class="fd-amt"><b class="adam-money">${finMoney(v)}</b><small>${finPct(v, denom)} % ${denomLbl}</small></span></summary>
+      <div class="fin-sp-list">${body}${more}</div></details>`;
+  }).join('');
+  const pg = finPersonGroups(m);
+  const sugg = pg.length ? `<div class="fd-sugg"><div><b>${pg.length} nom${pg.length > 1 ? 's' : ''} ressemble${pg.length > 1 ? 'nt' : ''} à des personnes</b> (<span class="adam-money">${finMoney(FIN.r2(pg.reduce((s, g) => s + g.sum, 0)))}</span>) : <span class="fd-sn">${esc(pg.slice(0, 5).map(g => FIN.titleCase(g.k)).join(', '))}${pg.length > 5 ? '…' : ''}</span>. Des virements ou des envois ?</div>
+      <button type="button" class="btn btn-sm" onclick="finExcludePersons()">Les passer en virements</button></div>` : '';
+  return `<section class="fd-card fd-spend">${head}${sugg}${rows}</section>`;
+}
+
+// 4) Après le budget : les virements et envois, qui ne comptent ni dans les entrées ni dans les dépenses
+function finTransferCard(m, conf) {
+  const own = (conf && conf.own) || [];
+  const tr = m.rows.filter(r => r.cat === 'virement');
+  if (!tr.length && !own.length) return '';
+  const grp = list => {
+    const g = new Map();
+    list.forEach(r => { const k = finKey(r) || '—'; const e = g.get(k) || g.set(k, { k, n: 0, sum: 0 }).get(k); e.n++; e.sum = FIN.r2(e.sum + Math.abs(r.a)); });
+    return [...g.values()].sort((a, b) => b.sum - a.sum);
+  };
+  const col = (title, list, color, sign) => {
+    const gs = grp(list), max = Math.max(...gs.map(g => g.sum), 1);
+    return `<div class="fd-tcol"><div class="fd-tt"><span><i class="fd-dot" style="background:${color}"></i>${title}</span><b class="adam-money">${sign}${finMoney(FIN.r2(list.reduce((s, r) => s + Math.abs(r.a), 0)))}</b></div>` +
+      (gs.length ? gs.slice(0, 6).map(g => `<div class="fd-trow"><span class="fd-gl" title="${esc(g.k)}">${esc(FIN.titleCase(g.k).slice(0, 34))}<small>${g.n} opération${g.n > 1 ? 's' : ''}</small></span>
+        <span class="fin-track"><i style="width:${Math.max(2, g.sum / max * 100).toFixed(1)}%;background:${color}"></i></span><b class="adam-money">${finMoney(g.sum)}</b>
+        <a href="#" class="fd-go" data-q="${esc(g.k)}" onclick="finSearchFor(this.dataset.q);return false">voir</a></div>`).join('') + (gs.length > 6 ? `<div class="fd-more">${gs.length - 6} autres noms</div>` : '')
+        : `<div class="a-empty">Aucun ${m.N > 1 ? 'sur la période' : 'ce mois-ci'}.</div>`) + '</div>';
+  };
+  const inR = tr.filter(r => r.a > 0), outR = tr.filter(r => r.a < 0);
+  const chips = own.length ? `<div class="fd-own"><span>Comptés comme virements à la main :</span>${own.map((k, i) => `<button type="button" class="fd-chip" onclick="finIncludeName(${i})" title="Recompter ce nom dans les dépenses">${esc(FIN.titleCase(FIN.norm(k)))} ${svgIc('x')}</button>`).join('')}</div>` : '';
+  return `<section class="fd-card fd-trf-card"><div class="fd-card-head"><h4><i class="fd-dot xfer"></i>Virements et envois <small>pas comptés dans le budget ci-dessus</small></h4>
+      <a href="#" class="fd-go" onclick="finSearchFor('', { cat: 'virement', period: finSelMonths().join(',') });return false">tout voir</a></div>
+    <div class="fd-tcols">${col('Reçus', inR, 'var(--v-in)', '+')}${col('Envoyés', outR, 'var(--v-xfer)', '−')}</div>${chips}</section>`;
 }
 
 // catégorie devinée d'après le nom (Netflix → Abonnements…) ; une entrée de 800 € ou plus = salaire
@@ -574,10 +925,14 @@ function finBindTip(host, W, items) {
 }
 
 // 3) Six derniers mois : colonnes = charges fixes + autres dépenses ; point = entrées du mois
-function finPickMonth(mo) { finMonthSel = mo; finPaint(); }
+function finPickMonth(mo) { finSetMonths([mo]); }
 function finPaintTrend(rows, ctx) {
+  const selM = finSelMonths(), selSet = new Set(selM);
+  let span = 1;                                        // le graphique couvre au moins 6 mois, et toute la période choisie (12 au plus)
+  for (let mo = selM[0]; mo < finMonthSel && span < 12; mo = FIN.shift(mo, 1)) span++;
+  span = Math.max(6, span);
   const list = [];
-  for (let k = 5; k >= 0; k--) list.push(FIN.summarize(rows, FIN.shift(finMonthSel, -k), ctx));
+  for (let k = span - 1; k >= 0; k--) list.push(FIN.summarize(rows, FIN.shift(finMonthSel, -k), ctx));
   const el = document.getElementById('finTrend');
   if (!list.some(s => s.rows.length)) { el.innerHTML = '<div class="a-empty">Pas encore d\'opérations sur ces mois.</div>'; return; }
   const W = Math.max(280, Math.round(el.clientWidth || 700)), H = 270, L = 46, R = 10, T = 22, B = 32;
@@ -589,7 +944,7 @@ function finPaintTrend(rows, ctx) {
   const items = [];
   let g = '';
   list.forEach((s, i) => {
-    const cx = L + slot * (i + 0.5), x = cx - bw / 2, on = s.month === finMonthSel;
+    const cx = L + slot * (i + 0.5), x = cx - bw / 2, on = selSet.has(s.month);
     const fix = s.fixExp, vr = s.varExp, base = y(0);
     let marks = '';
     if (s.rows.length) {
@@ -609,7 +964,7 @@ function finPaintTrend(rows, ctx) {
       <text x="${cx.toFixed(1)}" y="${H - 11}" text-anchor="middle" class="fv-cat${on ? ' on' : ''}">${finMonthShort(s.month)}</text></g>`;
   });
   const table = `<details class="adam-table"><summary>Voir les valeurs mois par mois</summary><div class="table-scroll"><table class="fin-trend"><thead><tr><th>Mois</th><th>Entrées</th><th>Charges fixes</th><th>Autres dépenses</th><th>Reste</th></tr></thead><tbody>` +
-    list.map(s => `<tr class="${s.month === finMonthSel ? 'on' : ''}" onclick="finPickMonth('${s.month}')"><td>${esc(FIN.monthLabel(s.month))}${s.rows.length ? '' : ' <small>(rien lu)</small>'}</td>
+    list.map(s => `<tr class="${selSet.has(s.month) ? 'on' : ''}" onclick="finPickMonth('${s.month}')"><td>${esc(FIN.monthLabel(s.month))}${s.rows.length ? '' : ' <small>(rien lu)</small>'}</td>
       <td class="adam-money">${finMoney(s.inc)}</td><td class="adam-money">${finMoney(s.fixExp)}</td><td class="adam-money">${finMoney(s.varExp)}</td><td class="adam-money ${s.rest < 0 ? 'val-neg' : 'val-pos'}">${finMoney(s.rest)}</td></tr>`).join('') + '</tbody></table></div></details>';
   el.innerHTML = `<div class="fv-legend"><span><i class="sw" style="background:var(--v-fix)"></i>Charges fixes</span><span><i class="sw" style="background:var(--v-var)"></i>Autres dépenses</span><span><i class="dot" style="background:var(--v-in)"></i>Entrées du mois</span></div>
     <div class="adam-chart"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="a-svg fv-svg" role="group" aria-label="Entrées, charges fixes et autres dépenses des 6 derniers mois">
@@ -619,29 +974,90 @@ function finPaintTrend(rows, ctx) {
 
 // les graphiques se mesurent sur la largeur de leur cadre : on les redessine si la fenêtre change nettement de largeur
 window.addEventListener('resize', () => {
-  const el = document.getElementById('finTrend');
+  const el = document.getElementById('finTrend'), dash = document.getElementById('finDash');
   if (!el || !adamOpen) return;
   clearTimeout(window._finRz);
-  window._finRz = setTimeout(() => { const w = el.clientWidth; if (w && Math.abs(w - finLastW) > 30) { finLastW = w; finPaint(); } }, 200);
+  window._finRz = setTimeout(() => {
+    const w = el.clientWidth, d = dash ? dash.clientWidth : 0;
+    if ((w && Math.abs(w - finLastW) > 30) || (d && Math.abs(d - finLastDW) > 30)) { finLastW = w; finLastDW = d; finPaint(); }
+  }, 200);
 });
 
-function finPaintTx(m) {
-  if (!m) { const conf = finConf(), ctx = FIN.makeCtx(conf); m = FIN.summarize(finRowsFor(ctx, conf), finMonthSel, ctx); }
-  const q = FIN.norm((document.getElementById('finSearch') || {}).value || '');
-  finShown = m.rows.filter(r => (!finCat || (r.cat === finCat && !r.rule)) && (!q || FIN.norm(r.n + ' ' + r.acc).includes(q)));   // une catégorie du graphique = dépenses hors lignes fixes
-  document.getElementById('finTxCount').textContent = `(${m.rows.length})`;
-  document.getElementById('finCatFilter').innerHTML = finCat
-    ? `<button class="btn btn-sm btn-ghost" onclick="finSetCat('${finCat}')">${esc(FIN.CATS[finCat].label)} ${svgIc('x')}</button>` : '';
-  const shown = finShown.slice(0, 200);
-  document.getElementById('finTxList').innerHTML = shown.length ? shown.map((r, i) => `
-    <div class="fin-tx">
-      <span class="fin-tx-d">${r.d.slice(8)}/${r.d.slice(5, 7)}</span>
+// ── Recherche dans toutes les opérations (tous les mois lus, toutes les banques) ──
+function finSearchChange() { finLimit = FIN_PAGE; finPaintTx(); }
+function finSetType(t) { finType = t; finSearchChange(); }
+function finMore() { finLimit += 120; finPaintTx(); }
+function finSearchReset() {
+  const q = document.getElementById('finSearch'); if (q) q.value = '';
+  finType = ''; finCat = ''; finPeriodSel = ''; finSortSel = 'd';
+  finSearchChange();
+}
+// ouvre la recherche déjà réglée (depuis le tableau : « voir » un nom, une catégorie, les virements)
+function finSearchFor(q, o) {
+  o = o || {};
+  const input = document.getElementById('finSearch'); if (input) input.value = q || '';
+  finType = o.type || ''; finCat = o.cat || ''; finPeriodSel = o.period || ''; finSortSel = 'd'; finLimit = FIN_PAGE;
+  finPaintTx();
+  const box = document.getElementById('finTxBox');
+  if (box && box.scrollIntoView) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function finPaintTx() {
+  const list = document.getElementById('finTxList');
+  if (!list) return;
+  const conf = finConf(), ctx = FIN.makeCtx(conf), rows = finRowsFor(ctx, conf);
+  const fmtD = d => `${d.slice(8)}/${d.slice(5, 7)}/${d.slice(2, 4)}`;
+  // contrôles : la liste des mois et des catégories n'est refaite que si elle change (sinon un menu ouvert se refermerait)
+  const months = [...new Set(rows.map(r => r.d.slice(0, 7)))].sort().reverse();
+  const pSet = finPeriodSel ? finPeriodSel.split(',') : [];          // un mois, ou plusieurs séparés par une virgule (depuis le tableau)
+  const multi = pSet.length > 1 ? finPeriodSel : '';
+  if (finPeriodSel && !multi && !months.includes(finPeriodSel)) months.unshift(finPeriodSel);
+  const pSel = document.getElementById('finPeriod'), pKey = months.join() + '|' + multi;
+  if (pSel.dataset.k !== pKey) {
+    pSel.dataset.k = pKey;
+    pSel.innerHTML = '<option value="">Toutes les périodes</option>' + (multi ? `<option value="${multi}">${pSet.length} mois choisis</option>` : '') +
+      months.map(mo => `<option value="${mo}">${esc(FIN.monthLabel(mo))}</option>`).join('');
+  }
+  pSel.value = finPeriodSel;
+  const cSel = document.getElementById('finCatSel');
+  if (!cSel.options.length) cSel.innerHTML = '<option value="">Toutes les catégories</option>' + Object.entries(FIN.CATS).map(([id, c]) => `<option value="${id}">${esc(c.label)}</option>`).join('');
+  cSel.value = finCat;
+  document.getElementById('finSort').value = finSortSel;
+  document.querySelectorAll('#finTypeSeg button').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.t || '') === finType)));
+  const raw = (document.getElementById('finSearch').value || '').trim();
+  document.getElementById('finSearchClear').style.visibility = (raw || finType || finCat || finPeriodSel || finSortSel !== 'd') ? 'visible' : 'hidden';
+
+  // chaque mot tapé doit se retrouver (nom, banque, catégorie) ; un nombre cherche aussi dans les montants (« 450 » trouve 450,00 et 450,50)
+  const toks = raw.split(/\s+/).filter(Boolean).map(t => ({ n: FIN.norm(t), num: /^\d+([.,]\d{1,2})?$/.test(t) ? t.replace('.', ',') : '' })).filter(t => t.n || t.num);
+  const match = r => {
+    const hay = FIN.norm(r.n + ' ' + r.acc), cat = FIN.norm(FIN.CATS[r.cat].label).split(' '), amt = Math.abs(r.a).toFixed(2).replace('.', ',');
+    // le nom se retrouve n'importe où dans le libellé ; la catégorie seulement par début de mot (« sport » ne trouve pas « transport »)
+    return toks.every(t => (t.n && (hay.includes(t.n) || cat.some(w => w.startsWith(t.n)))) || (t.num && amt.startsWith(t.num)));
+  };
+  finShown = rows.filter(r => (!finType || (finType === 'in' ? r.a > 0 : r.a < 0)) && (!finCat || r.cat === finCat) && (!pSet.length || pSet.includes(r.d.slice(0, 7))) && match(r));
+  if (finSortSel === 'a') finShown = finShown.slice().sort((x, y) => Math.abs(y.a) - Math.abs(x.a));
+
+  const sum = document.getElementById('finSearchSum');
+  const plus = finShown.filter(r => r.a > 0).reduce((s, r) => s + r.a, 0), minus = finShown.filter(r => r.a < 0).reduce((s, r) => s - r.a, 0);
+  if (!finTx.length) { sum.innerHTML = ''; list.innerHTML = '<div class="a-empty">Rien de lu pour l\'instant : utilisez « Lire les opérations ».</div>'; return; }
+  sum.innerHTML = `<b>${finShown.length}</b> opération${finShown.length > 1 ? 's' : ''} sur ${finTx.length}` +
+    (finShown.length ? ` · entrées <b class="adam-money val-pos">+${finMoney(FIN.r2(plus))}</b> · sorties <b class="adam-money">−${finMoney(FIN.r2(minus))}</b>` : '');
+  if (!finShown.length) { list.innerHTML = '<div class="a-empty">Aucune opération ne correspond. Essayez moins de mots, ou « Toutes les périodes ».</div>'; return; }
+  const perMonth = {};
+  if (finSortSel === 'd') finShown.forEach(r => { const mo = r.d.slice(0, 7), e = perMonth[mo] || (perMonth[mo] = { n: 0, s: 0 }); e.n++; e.s += r.a; });
+  let prev = '';
+  const shown = finShown.slice(0, finLimit);
+  list.innerHTML = shown.map((r, i) => {
+    const mo = r.d.slice(0, 7);
+    const head = finSortSel === 'd' && mo !== prev ? `<div class="fs-month"><b>${esc(FIN.monthLabel(mo))}</b><small>${perMonth[mo].n} opération${perMonth[mo].n > 1 ? 's' : ''} · <span class="adam-money">${finMoney(FIN.r2(perMonth[mo].s))}</span></small></div>` : '';
+    prev = mo;
+    return head + `<div class="fin-tx">
+      <span class="fin-tx-d">${fmtD(r.d)}</span>
       <span class="fin-tx-n" title="${esc(r.n)}">${esc(r.n) || '—'}<small>${esc(r.acc)}</small></span>
       <span class="fin-chip" style="--c:${FIN.CATS[r.cat].color}">${esc(FIN.CATS[r.cat].label)}</span>
       <b class="adam-money ${r.a < 0 ? '' : 'val-pos'}">${finMoney(r.a)}</b>
-      <button class="act-btn" onclick="finRuleFromTx(${i})" title="Créer une ligne à partir de cette opération">${svgIc('plus')}</button>
-    </div>`).join('') + (finShown.length > 200 ? `<div class="hint">${finShown.length - 200} autres : affinez avec la recherche.</div>` : '')
-    : '<div class="a-empty">Aucune opération.</div>';
+      <button class="act-btn" onclick="finRuleFromTx(${i})" title="Créer une ligne fixe à partir de cette opération">${svgIc('plus')}</button>
+    </div>`;
+  }).join('') + (finShown.length > finLimit ? `<button class="btn btn-sm fs-more" onclick="finMore()">Afficher plus (${finShown.length - finLimit} restantes)</button>` : '');
 }
 
 function finPaintCover() {
@@ -735,7 +1151,7 @@ function finRuleFromTx(i) {
 // Noms qui apparaissent sur mes virements entre mes comptes : ces opérations sont exclues des totaux
 function finSaveOwn(e) {
   e.preventDefault();
-  const own = document.getElementById('finOwn').value.split(/[,;\n]/).map(s => s.trim()).filter(Boolean).slice(0, 10);
+  const own = document.getElementById('finOwn').value.split(/[,;\n]/).map(s => s.trim()).filter(Boolean).slice(0, FIN_OWN_MAX);
   finSaveConf({ rules: finConf().rules, own }, 'Noms enregistrés');
   return false;
 }
